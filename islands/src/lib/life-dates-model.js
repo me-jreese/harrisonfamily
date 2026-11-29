@@ -4,7 +4,7 @@
 // (HFY-TSK-387-0F; only a year is ever sent, D-25, L-8) and GET /api/life-dates?target=Person:<handle> (ruling P4-R29), which says, per row, how
 // exact the date on file is: none | year | about | precise, with the year only. The published person JSON carries no day or month (R-19), so the
 // island never guesses precision from it; it reads the classes from the route and treats anything it cannot read as locked.
-import { unknownLine } from "./life-state-words.js";
+import { MARK_DECEASED_COPY, MARK_LIVING_COPY, deceasedUnknownLine, unknownLine } from "./life-state-words.js";
 
 export const MIN_YEAR = 1600;
 export const MAX_LIFESPAN = 120;
@@ -41,7 +41,16 @@ export const COPY = Object.freeze({
   limit: "that's a lot of suggestions at once. try again a little later.",
   failed: "couldn't save that. try again.",
   digits: "use 4 digits, like 1890.",
-  diedBeforeBorn: "died can't be before born."
+  diedBeforeBorn: "died can't be before born.",
+  // HFY-TSK-445: the admin tick boxes (lifeStateV1). Form controls for admins, not a claim about any one person.
+  marksLabel: "admins: what we know",
+  markLiving: MARK_LIVING_COPY,
+  markDeceased: MARK_DECEASED_COPY,
+  markSaving: "saving",
+  markSaved: "saved.",
+  markFailed: "couldn't save that. try again.",
+  markChanged: "this page changed. reload it and try again.",
+  helpFillIn: "help fill in"
 });
 
 export const rangeError = (now = new Date()) => `enter a year from ${MIN_YEAR} to ${now.getFullYear()}.`;
@@ -100,9 +109,13 @@ export function rowsFrom(classes) {
 const part = (verb, row) => `${verb} ${row.about ? "about " : ""}${row.year}`;
 
 /** 'born about 1890 · died 1962', 'born 1925 · date of death unknown', 'birth year not recorded · no death recorded'. */
-export function lineText({ birth, death }, { unknown = false } = {}) {
+export function lineText({ birth, death }, { unknown = false, deceasedUnknown = false, neutral = false } = {}) {
   // lifeStateV1 (HFY-TSK-427): a person of unknown status reads "born 1920 · status unknown" or the no-birth-year copy, never "date of death unknown".
   if (unknown) return unknownLine(birth && birth.year, { about: Boolean(birth && birth.about) });
+  // HFY-TSK-445: the confirmed-deceased mark, no death date: "born 1920 · died, year unknown".
+  if (deceasedUnknown) return deceasedUnknownLine(birth && birth.year, { about: Boolean(birth && birth.about) });
+  // HFY-TSK-445: a person with no confirmed death never reads a death word: "born 1983", or "birth year not recorded".
+  if (neutral) return birth && birth.year ? part(COPY.born, birth) : "birth year not recorded";
   const b = birth && birth.year ? part(COPY.born, birth) : birth && birth.locked ? COPY.born : "birth year not recorded";
   let d;
   if (death && death.unknown) d = COPY.unknown;

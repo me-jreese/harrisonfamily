@@ -28,7 +28,8 @@
     download: "download",
     living: "living",
     statusUnknown: "status unknown",
-    helpFillIn: "help fill in"
+    helpFillIn: "help fill in",
+    deceasedUnknown: "died, year unknown" // HFY-TSK-445: only for the confirmed-deceased mark (DECEASED_UNKNOWN_COPY in life-state-words.js, pinned)
   };
   // lifeStateV1 (HFY-TSK-427, HFY-ISS-031, rulings P5-R2 to P5-R5), display only. This classic script cannot import islands/src/lib/life-state-copy.js or
   // shared/life-state.mjs, so it carries the same two strings, the same rule and the same one-request evidence read, and
@@ -111,8 +112,23 @@
   // HFY-TSK-379: familyVizHourglass (with familyViz) holds the frame back the same way, because the hourglass tree (islands) takes its place; it wins over
   // the mini view. The frame is drawn when the visitor picks "cards" with the mini view off, and when the hourglass cannot be drawn.
   let personMiniOn = false;
-  let lifeStateData = null; // lifeStateV1: {enabled, evidence, confirmed, now, helpLink}; null or {enabled: false} = today's words
+  let lifeStateData = null; // lifeStateV1: {enabled, evidence, confirmed (permanent living marks), deceased (permanent deceased marks), now, helpLink}; null or {enabled: false} = today's words
   let lastRendered = null;
+  // HFY-TSK-445: an admin ticked "confirmed living" or "confirmed deceased" (islands/src/islands/life-dates.jsx): redraw the header line at once.
+  document.addEventListener("hfy:life-state-changed", (event) => {
+    const detail = event && event.detail;
+    if (!detail || !detail.ls || detail.ls.enabled !== true || !lastRendered) {
+      return;
+    }
+    lifeStateData = Object.assign({}, detail.ls, { helpLink: lifeStateData ? lifeStateData.helpLink === true : false });
+    const old = document.querySelector("#person-hero .person-lifespan");
+    const markup = renderLifespan(lastRendered.person);
+    if (old && markup) {
+      old.outerHTML = markup;
+    } else if (old) {
+      old.remove();
+    }
+  });
   // The islands signal (tree-link.js) when the mini view or the hourglass is wanted but not drawn: graph.json missing, gated or without this person,
   // the chunk failing, the two flag reads disagreeing, or (hourglass) the visitor choosing "cards" with no mini view. The frame held back above is
   // then drawn, so the slot is never blank. The event keeps its name: it always means "the frame is wanted after all".
@@ -453,6 +469,11 @@
     const born = yearOf(life.birth);
     const died = living ? null : yearOf(life.death);
     const place = placeOf(life.birth) || placeOf(life.death);
+    if (lifeIsMarkedDeceased(lifeStateData, { id: personIdOf(person), living })) {
+      // HFY-TSK-445: the confirmed-deceased mark with no death date: "born 1920 · <place> · died, year unknown"
+      const parts = [born ? `born ${born}` : NO_BIRTH_YEAR_COPY, place, VOICE.deceasedUnknown].filter(Boolean).map(escapeHtml);
+      return `<p class="person-lifespan" data-life-state="deceased-unknown">${parts.join(" · ")}</p>`;
+    }
     if (lifeIsUnknown(lifeStateData, { id: personIdOf(person), living, birthYear: life.birth && life.birth.year })) {
       const parts = [born ? `born ${born}` : NO_BIRTH_YEAR_COPY, place].filter(Boolean).map(escapeHtml);
       if (born) {
@@ -506,13 +527,24 @@
     return d.getTime() >= cutoff.getTime();
   }
 
+  function lsMark(value) {
+    return typeof value === "string" && value !== "" && !Number.isNaN(new Date(value).getTime());
+  }
+
+  // HFY-TSK-445: the confirmed-deceased mark on a person with no recorded death (who.living is the published "no death recorded").
+  // Precedence of shared/life-state.mjs: a recorded death wins, then this mark, then a living mark.
+  function lifeIsMarkedDeceased(ls, who) {
+    return Boolean(ls && ls.enabled === true && who && who.living === true && who.id && ls.deceased && lsMark(ls.deceased[who.id]));
+  }
+
   function lifeIsUnknown(ls, who) {
     if (!ls || ls.enabled !== true || !who || who.living !== true) {
       return false;
     }
     const now = new Date(ls.now || Date.now());
     const id = who.id;
-    if ((ls.evidence && id && lsInWindow(ls.evidence[id], now)) || (ls.confirmed && id && lsInWindow(ls.confirmed[id], now))) {
+    // HFY-TSK-445: both marks are permanent (no window): a living mark means "living", a deceased mark means "deceased, year unknown".
+    if ((ls.evidence && id && lsInWindow(ls.evidence[id], now)) || (ls.confirmed && id && lsMark(ls.confirmed[id])) || (ls.deceased && id && lsMark(ls.deceased[id]))) {
       return false;
     }
     const born = lsYear(who.birthYear);
@@ -532,7 +564,7 @@
         if (!flags || flags.lifeStateV1 !== true) {
           return { enabled: false, helpLink: false };
         }
-        const base = { enabled: true, evidence: {}, confirmed: {}, now: new Date(), helpLink: flags.lifeDatesV1 === true };
+        const base = { enabled: true, evidence: {}, confirmed: {}, deceased: {}, now: new Date(), helpLink: flags.lifeDatesV1 === true };
         try {
           const res = await dataFetch("/api/life-state", { credentials: "same-origin", headers: { Accept: "application/json" } }, { interactive: false });
           const body = res && res.ok ? await res.json() : null;
@@ -548,6 +580,7 @@
           if (body && typeof body === "object" && !Array.isArray(body)) {
             base.evidence = fold(body.evidence);
             base.confirmed = fold(body.confirmed);
+            base.deceased = fold(body.deceased);
           }
         } catch (err) {
           // no evidence: people past the threshold read "status unknown"
@@ -808,7 +841,9 @@
       ? `<a href="/person/?id=${encodeURIComponent(relative.grampsId)}" class="family-link">${name}</a>`
       : `<span class="family-name">${name}</span>`;
     let state = relative.isLiving === true ? VOICE.living : "";
-    if (lifeIsUnknown(lifeStateData, { id: relative.grampsId, living: relative.isLiving === true, birthYear: relative.lifespan && relative.lifespan.birth && relative.lifespan.birth.year })) {
+    if (lifeIsMarkedDeceased(lifeStateData, { id: relative.grampsId, living: relative.isLiving === true })) {
+      state = VOICE.deceasedUnknown; // HFY-TSK-445
+    } else if (lifeIsUnknown(lifeStateData, { id: relative.grampsId, living: relative.isLiving === true, birthYear: relative.lifespan && relative.lifespan.birth && relative.lifespan.birth.year })) {
       // lifeStateV1: no birth year and no age here, only the state (a relative's birth year is not shown in this list today)
       state = lsYear(relative.lifespan && relative.lifespan.birth && relative.lifespan.birth.year) !== null ? VOICE.statusUnknown : NO_BIRTH_YEAR_COPY;
     }

@@ -5,8 +5,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
-import { DEFAULTS, lifeState } from "../../shared/life-state.mjs";
-import { HELP_FILL_IN_COPY, HELP_FILL_IN_HREF, NO_BIRTH_YEAR_COPY, STATUS_UNKNOWN_COPY } from "../../islands/src/lib/life-state-copy.js";
+import { DEFAULTS, lifeStateDetail } from "../../shared/life-state.mjs";
+import { DECEASED_UNKNOWN_COPY, HELP_FILL_IN_COPY, HELP_FILL_IN_HREF, NO_BIRTH_YEAR_COPY, STATUS_UNKNOWN_COPY } from "../../islands/src/lib/life-state-copy.js";
 
 const SRC = readFileSync(new URL("../../11ty/js/person-page.js", import.meta.url), "utf8");
 const NOW = new Date();
@@ -25,7 +25,7 @@ function makeEl(id = "") {
 }
 
 // Renders `person` with the real script under `flags`; `evidence` is the GET /api/life-state reply (or a function that throws).
-async function render(person, { flags = {}, evidence = { evidence: [], confirmed: [] }, source = SRC } = {}) {
+async function render(person, { flags = {}, evidence = { evidence: [], confirmed: [], deceased: [] }, source = SRC } = {}) {
   const els = {};
   for (const id of ["person-app", "person-loading", "person-content", "person-error", "person-hero-section", "person-hero", "person-events-section", "person-events", "hfy-person-social", "person-family-data"]) els[id] = makeEl(id);
   const panel = makeEl("panel");
@@ -133,21 +133,55 @@ test("person-page.js pins: the strings, the thresholds and the rule equal the sh
   assert.ok(SRC.includes(`const HELP_FILL_IN_HREF = "${HELP_FILL_IN_HREF}";`));
   assert.ok(SRC.includes(`statusUnknown: "${STATUS_UNKNOWN_COPY}"`));
   assert.ok(SRC.includes(`helpFillIn: "${HELP_FILL_IN_COPY}"`));
+  assert.ok(SRC.includes(`deceasedUnknown: "${DECEASED_UNKNOWN_COPY}"`));
   assert.ok(SRC.includes(`const LS_THRESHOLD_YEARS = ${DEFAULTS.thresholdYears};`));
   assert.ok(SRC.includes(`const LS_EVIDENCE_MONTHS = ${DEFAULTS.evidenceMonths};`));
   // behaviour: expose the script's rule from a copy of the source and compare it with lifeState over a grid
-  const probe = SRC.replace("  function personIdOf(person) {", "  window.__lifeIsUnknown = lifeIsUnknown;\n  function personIdOf(person) {");
+  const probe = SRC.replace("  function personIdOf(person) {", "  window.__lifeIsUnknown = lifeIsUnknown;\n  window.__lifeIsMarkedDeceased = lifeIsMarkedDeceased;\n  function personIdOf(person) {");
   const r = await render(person(), { flags: {}, source: probe });
   const fn = r.sandbox.__lifeIsUnknown;
   assert.equal(typeof fn, "function");
   const now = new Date("2026-11-27T12:00:00Z");
   const births = [null, 0, "1941", 1941, 1940, 1939, 1980, "abc", 2026, -5];
   const days = [undefined, "2026-11-27", "2024-11-27", "2024-11-26", "2024-12-01", "2020-01-01", "2027-01-01", "nope", ""];
-  for (const b of births) for (const e of days) for (const c of days.slice(0, 4)) {
-    const expected = lifeState({ hasDeath: false, birthYear: b, evidenceAt: e, confirmedLivingAt: c, now }) === "unknown";
-    const got = fn({ enabled: true, now, evidence: { I1: e }, confirmed: { I1: c } }, { id: "I1", living: true, birthYear: b });
-    assert.equal(got, expected, `birth ${b} evidence ${e} confirmed ${c}`);
+  // HFY-TSK-445: the marks are permanent (no window) and the deceased mark wins over the living mark; compared with lifeStateDetail
+  for (const b of births) for (const e of days) for (const c of days) for (const d of [undefined, "2020-01-01", "nope"]) {
+    const detail = lifeStateDetail({ hasDeath: false, birthYear: b, evidenceAt: e, markedLiving: c, markedDeceased: d, now });
+    const ls = { enabled: true, now, evidence: { I1: e }, confirmed: { I1: c }, deceased: { I1: d } };
+    assert.equal(fn(ls, { id: "I1", living: true, birthYear: b }), detail.state === "unknown", `birth ${b} evidence ${e} living mark ${c} deceased mark ${d}`);
+    assert.equal(r.sandbox.__lifeIsMarkedDeceased(ls, { id: "I1", living: true }), detail.state === "deceased" && detail.yearUnknown, `deceased mark ${d} living mark ${c}`);
   }
   assert.equal(fn({ enabled: true, now, evidence: {}, confirmed: {} }, { id: "I1", living: false, birthYear: 1900 }), false);
   assert.equal(fn({ enabled: false, now }, { id: "I1", living: true, birthYear: 1900 }), false);
+});
+
+test("HFY-TSK-445: a deceased mark reads 'born 1920 · died, year unknown' (header, relative list); a living mark is permanent; a recorded death wins", async () => {
+  const flags = { lifeStateV1: true };
+  const born = yearsAgo(100);
+  let r = await render(person(), { flags, evidence: { evidence: [], confirmed: [], deceased: [{ person: "I0001", at: "2020-01-01" }, { person: "I0003", at: "2019-05-05" }] } });
+  assert.equal(strip(lines(r.hero)), `born ${born} \u00b7 ${DECEASED_UNKNOWN_COPY}`);
+  assert.ok(!/living|status unknown/.test(strip(r.hero)));
+  const metas = [...r.family.matchAll(/<span class="family-meta">([^<]*)<\/span>/g)].map((m) => m[1]);
+  assert.deepEqual(metas, ["father", `mother \u00b7 ${DECEASED_UNKNOWN_COPY}`, "birth year unknown", "living"]);
+  // a living mark from years ago is still living (no 24-month window), whatever the age
+  r = await render(person(), { flags, evidence: { evidence: [], confirmed: [{ person: "I0001", at: "2019-01-01" }], deceased: [] } });
+  assert.equal(strip(lines(r.hero)), `${born} \u00b7 living`);
+  // a recorded death keeps today's words and ignores every mark
+  r = await render(person({ isLiving: false, lifespan: { birth: { year: 1900 }, death: { year: 1970 } } }), { flags, evidence: { evidence: [], confirmed: [{ person: "I0001", at: "2020-01-01" }], deceased: [{ person: "I0001", at: "2020-01-01" }] } });
+  assert.equal(strip(lines(r.hero)), "1900 – 1970");
+  // flag off: the deceased mark is not read
+  r = await render(person(), { flags: {}, evidence: { evidence: [], confirmed: [], deceased: [{ person: "I0001", at: "2020-01-01" }] } });
+  assert.equal(strip(lines(r.hero)), `${born} \u00b7 living`);
+});
+
+test("HFY-TSK-445: no death word in the header or the family list of a person with no confirmed death (living, unknown, flag on)", async () => {
+  const flags = { lifeStateV1: true, lifeDatesV1: true };
+  const young = await render(person({ lifespan: { birth: { year: yearsAgo(30) }, death: {} } }), { flags });
+  const old = await render(person(), { flags });
+  for (const r of [young, old]) assert.ok(!/death|died|dead|deceased|passed|memorial/i.test(strip(r.hero)), strip(r.hero));
+});
+
+test("HFY-TSK-445: a ticked box redraws the header line from hfy:life-state-changed", async () => {
+  assert.match(SRC, /document\.addEventListener\("hfy:life-state-changed"/);
+  assert.match(SRC, /old\.outerHTML = markup/);
 });

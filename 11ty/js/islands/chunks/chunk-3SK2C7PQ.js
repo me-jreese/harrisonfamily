@@ -1,0 +1,1 @@
+import{b as n,c as a,g as o}from"./chunk-LPYNRLMD.js";async function u(i,l=o){let e=null;try{e=await l()}catch{e=null}if(!e||e.enabled!==!0)return i;for(let t of i.people()){let r={id:t.id,living:t.living===!0,birthYear:t.birthYear,deathYear:t.deathYear};n(e,r)?t.lifeUnknown=!0:a(e,r)&&(t.lifeDeceased=!0)}return i}export{u as a};
