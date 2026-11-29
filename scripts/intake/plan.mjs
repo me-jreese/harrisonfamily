@@ -3,7 +3,7 @@
 // Pure functions over parsed rows. RESPONSE AND LOGS: counts, ids and fixed labels only. A value (name, date text, email) goes only into the plan rows, which are written to out/.
 import { parseFactDate } from "./facts.mjs";
 import { norm } from "./names.mjs";
-import { ID_RE } from "./namelayer.mjs";
+import { ID_RE, parseName, cleanRaw } from "./namelayer.mjs";
 
 export const CLASSES = ["noop", "proposal-event", "proposal-correction", "new-relative", "new-person-gramps", "manual-gramps", "allowlist-add"];
 export const PLAN_HEADER = ["plan_row", "review_row", "class", "kind", "person_id", "relation", "event_type", "date_text", "precision", "source_key", "citation_page", "given", "surname", "birth_year", "email", "existing_value", "reason", "flags", "state"];
@@ -27,13 +27,33 @@ export function kindLabel(kind) {
 
 const plain = (v) => (v == null ? "" : String(v));
 const ids = (v) => plain(v).split(";").map((x) => x.trim()).filter(Boolean);
-/** "Given Names Surname" or "Surname, Given", the trailing (year) dropped; case kept. A single token is a given name with no surname. */
-function splitRaw(text) {
-  let t = plain(text).replace(/\s*\(\s*\d{4}\s*\)\s*$/, "").replace(/\s+/g, " ").trim();
-  if (!t) return { given: "", surname: "" };
-  if (t.includes(",")) { const [s, ...g] = t.split(","); return { given: g.join(" ").trim(), surname: s.trim() }; }
-  const parts = t.split(" ");
-  return parts.length < 2 ? { given: t, surname: "" } : { given: parts.slice(0, -1).join(" "), surname: parts[parts.length - 1] };
+const EMPTY_NAME = { given: "", surname: "", flags: [] };
+const title = (t) => t.toLowerCase().replace(/(^|['’])([a-z])/g, (_, a, c) => a + c.toUpperCase());
+/** A name string as written -> { given, surname, flags } through the name layer (parseName): "Last, First" is surname-first (the comma decides), otherwise the last word is the surname and every earlier word is given;
+ *  a parenthesized maiden or alias, a quoted nickname, an honorific and a suffix are dropped (flagged by label); a trailing (year) is not part of the name; an all-caps string is title-cased, other case is kept.
+ *  A placeholder, a bare year, an id or an empty string gives empty parts. Labels only in flags: no value. */
+export function nameParts(text) {
+  const raw = plain(text).replace(/\s*\(\s*\d{4}\s*\)\s*$/, "").trim();
+  const pn = parseName(raw);
+  if (pn.kind !== "ok" || !pn.parse?.first.length) return { ...EMPTY_NAME, flags: ["name-unparsed"] };
+  const p = pn.parse, clean = cleanRaw(raw);
+  const cased = new Map();
+  for (const t of clean.split(/[\s,()"\-]+/).filter(Boolean)) { const k = t.toLowerCase().replace(/[^a-z0-9/]/g, ""); if (k && !cased.has(k)) cased.set(k, t); }
+  const allCaps = pn.patterns.includes("all-caps");
+  const flat = clean.toLowerCase().replace(/['’`.]/g, "");
+  const fmt = (alt) => { const k = alt.join("/"), o = cased.get(k) ?? k; return allCaps || o === o.toLowerCase() ? title(o) : o; };
+  // words that were hyphenated in the string stay hyphenated
+  const make = (alts) => alts.reduce((acc, a, i) => (i === 0 ? fmt(a) : acc + (flat.includes(`${alts[i - 1].join("/")}-${a.join("/")}`) ? "-" : " ") + fmt(a)), "");
+  const comma = pn.patterns.includes("surname-first");
+  // no comma: the last word is the surname, and a hyphenated surname keeps its first part
+  const gw = comma ? p.first : [...p.first, ...p.flex], sw = p.surn.slice();
+  while (!comma && gw.length > 1 && flat.includes(`${gw[gw.length - 1].join("/")}-${sw[0].join("/")}`)) sw.unshift(gw.pop());
+  const given = make(gw), surname = make(sw);
+  const flags = [];
+  if (p.suffix) flags.push("name-suffix");
+  if (p.alias.length) flags.push("name-alias");
+  if (!surname) flags.push("name-no-surname");
+  return { given, surname, flags };
 }
 /** The value of a fact review row, "person | event | date_text", split from the right. */
 function splitFact(v) {
@@ -43,6 +63,8 @@ function splitFact(v) {
   const j = s.lastIndexOf(" | ");
   return j < 0 ? null : { person: s.slice(0, j), event: s.slice(j + 3), date };
 }
+/** The name columns of a row from a name string, plus the form source (a relative cites the form row) and any extra columns. */
+const relName = (r, v, flags = [], extra = {}) => { const n = nameParts(v); return { given: n.given, surname: n.surname, flags: [...flags, ...n.flags], sg: ["form"], citation_page: plain(r.source), ...extra }; };
 const pad = (n) => String(n).padStart(2, "0");
 
 /** The source groups a review row cites: the first part of each rowKey (file name, colon, normalized source_ref); a form row cites "form". */
@@ -77,7 +99,7 @@ function eventRow(r, person, type, cls, d, extra = {}) {
   const sg = sourceGroups(r);
   return base(r, cls, "", {
     person_id: person, event_type: type, date_text: pd.text, precision: pd.precision, sg, flags: [...pd.flags, ...(type === "Marriage" ? ["family-event"] : [])],
-    citation_page: sg.map((s) => (s === "form" ? plain(r.source) : s.slice(s.indexOf(":") + 1))).join(";"), ...extra,
+    citation_page: sourcePages(r, sg), ...extra,
   });
 }
 
@@ -93,18 +115,18 @@ function classifyForm(r, why) {
   }
   if (kind === "father_name" || kind === "mother_name") {
     if (tv) return manual(r, "relative-conflict", { person_id: anchor });
-    return base(r, "new-relative", "", { person_id: anchor, relation: kind === "father_name" ? "father" : "mother", ...splitRaw(fv), flags: ["birth-year-not-in-review"] });
+    return base(r, "new-relative", "", { person_id: anchor, relation: kind === "father_name" ? "father" : "mother", ...relName(r, fv, ["birth-year-not-in-review"]) });
   }
   if (kind === "father_year" || kind === "mother_year") return manual(r, "relative-id-unknown", { person_id: anchor });
   if (kind === "spouse") {
     if (why.has("alias:married-name")) return noop(r, "married-name");
     if (tv) return manual(r, "spouse-conflict", { person_id: anchor });
     if (why.has("spouse:in-tree-unlinked")) return manual(r, "spouse-in-tree-unlinked", { person_id: anchor });
-    return base(r, "new-relative", "", { person_id: anchor, relation: "spouse", ...splitRaw(fv), flags: ["birth-year-not-in-review"] });
+    return base(r, "new-relative", "", { person_id: anchor, relation: "spouse", ...relName(r, fv, ["birth-year-not-in-review"]) });
   }
   if (kind === "child") {
     const fy = /\((\d{4})\)\s*$/.exec(fv)?.[1] ?? "", ty = /\((\d{4})\)\s*$/.exec(tv)?.[1] ?? "";
-    if (!tv) return base(r, "new-relative", "", { person_id: anchor, relation: "child", ...splitRaw(fv), birth_year: fy });
+    if (!tv) return base(r, "new-relative", "", { person_id: anchor, relation: "child", ...relName(r, fv, [], { birth_year: fy }) });
     return manual(r, fy && !ty ? "child-adds-birth-year" : "child-year-conflict", { person_id: anchor });
   }
   return manual(r, "unclassified", { person_id: anchor });
@@ -119,9 +141,28 @@ function eventTypeOf(event, pf) {
   return /\b(marriage|married|wedding|wed)\b/.test(ev) ? "Marriage" : null;
 }
 
+const sourcePages = (r, sg) => sg.map((s) => (s === "form" ? plain(r.source) : s.slice(s.indexOf(":") + 1))).join(";");
+
+/** The planned person of a new-person fact row: name from the string as written, event type from the event token, the date text as written and its precision from the date parser. */
+function newPerson(r) {
+  const sg = sourceGroups(r), f = splitFact(r.form_value);
+  const cols = { sg, citation_page: sourcePages(r, sg) };
+  if (!f) return base(r, "new-person-gramps", "", { ...cols, flags: ["value-unparsed"] });
+  const pf = parseFactDate({ event: f.event, date_text: f.date, person_as_written: f.person, note: "" });
+  const d = pf.date, nm = nameParts(f.person), type = eventTypeOf(f.event, pf) ?? "Other";
+  const flags = [...nm.flags];
+  if (type === "Other") flags.push("event-other");
+  let precision = "";
+  if (d.alts) flags.push("date-ambiguous");
+  else if (d.year == null) flags.push("date-unparsed");
+  else precision = d.derived || d.approx ? "about" : d.precision === "none" ? "year" : d.precision;
+  if (d.derived) flags.push("age-derived");
+  return base(r, "new-person-gramps", "", { ...cols, given: nm.given, surname: nm.surname, event_type: type, date_text: f.date.trim(), precision, flags });
+}
+
 function classifyFactRow(r, why) {
   const status = plain(r.kind).slice(5), cid = ids(r.candidate_id), tv = plain(r.tree_value).trim();
-  if (status === "new-person") return base(r, "new-person-gramps", "", { sg: sourceGroups(r) });
+  if (status === "new-person") return newPerson(r);
   if (status === "no-match" || status === "ambiguous") return manual(r, status);
   const person = cid.length === 1 && ID_RE.test(cid[0]) ? cid[0].toUpperCase() : "";
   if (!person) return manual(r, "candidate-missing");
@@ -133,15 +174,16 @@ function classifyFactRow(r, why) {
   const pf = parseFactDate({ event: f.event, date_text: f.date, person_as_written: f.person, note: "" });
   const type = eventTypeOf(f.event, pf);
   if (!type) return manual(r, "event-type-unplanned", { person_id: person });
+  const nm = nameParts(f.person), who = { given: nm.given, surname: nm.surname };
   const stone = why.has("headstone:supersedes") || why.has("headstone:supersedes-tree");
   if (status === "conflict" || (stone && tv)) {
     if (type === "Burial") return manual(r, "burial-vs-death", { person_id: person });
-    return eventRow(r, person, type, "proposal-correction", pf.date, { existing_value: tv, flags: stone ? ["headstone"] : [] });
+    return eventRow(r, person, type, "proposal-correction", pf.date, { ...who, existing_value: tv, flags: stone ? ["headstone"] : [] });
   }
-  if (status === "adds-death-date" || status === "conflict-source") return eventRow(r, person, type, "proposal-event", pf.date, { flags: status === "conflict-source" ? ["sources-disagree"] : [] });
+  if (status === "adds-death-date" || status === "conflict-source") return eventRow(r, person, type, "proposal-event", pf.date, { ...who, flags: status === "conflict-source" ? ["sources-disagree"] : [] });
   if (status === "other-event") {
-    if (type === "Marriage") return eventRow(r, person, type, "proposal-event", pf.date);
-    if (type === "Birth" && !tv && pf.date.year != null) return eventRow(r, person, type, "proposal-event", pf.date);
+    if (type === "Marriage") return eventRow(r, person, type, "proposal-event", pf.date, who);
+    if (type === "Birth" && !tv && pf.date.year != null) return eventRow(r, person, type, "proposal-event", pf.date, who);
     if (tv && (type === "Birth" || type === "Death")) return noop(r, "weak-date");
   }
   return manual(r, "event-type-unplanned", { person_id: person });
@@ -189,7 +231,11 @@ export function buildPlan(records, invitees) {
     const src = plain(r.source);
     if (src.startsWith("form:")) return classifyForm(r, why);
     if (src.startsWith("facts:") && plain(r.kind).startsWith("fact:")) { const x = classifyFactRow(r, why); if (x.cls === "new-person-gramps") x.source_file = fileOf(src); return x; }
-    if (src === "manual") return manual(r, kindLabel(r.kind).startsWith("manual:") ? kindLabel(r.kind) : "manual:other", { person_id: ids(r.candidate_id)[0] ?? "" });
+    if (src === "manual") {
+      const kl = kindLabel(r.kind), named = (kl === "manual:new-spouse" || kl === "manual:add-alias") && plain(r.form_value).trim();
+      const nm = named ? nameParts(r.form_value) : EMPTY_NAME;
+      return manual(r, kl.startsWith("manual:") ? kl : "manual:other", { person_id: ids(r.candidate_id)[0] ?? "", given: nm.given, surname: nm.surname, flags: nm.flags });
+    }
     return manual(r, "unclassified");
   });
 
@@ -243,6 +289,9 @@ export function buildPlan(records, invitees) {
     x.sg.length ? x.sg.forEach((s) => fileGroups[f].add(s)) : fileGroups[f].add("");
   }
   const newPersonBySourceFile = Object.fromEntries(Object.keys(files).sort().map((f) => [f, { rows: files[f], groups: fileGroups[f].size }]));
+  // rows of each class that still lack a column the apply step needs: a live run proves zero for new-person-gramps
+  const planGaps = Object.fromEntries(Object.keys(byClass).map((c) => [c, { rows: 0, given: 0, surname: 0, eventType: 0, dateText: 0 }]));
+  for (const x of all) { const g = planGaps[x.cls]; g.rows++; if (!x.given) g.given++; if (!x.surname) g.surname++; if (!x.event_type) g.eventType++; if (!x.date_text) g.dateText++; }
   const summary = {
     accepted: accepted.length, byClass, byClassKind, newPersonBySourceFile, personsAffected: persons.size,
     sources: sources.size, proposalRows: rows.filter((x) => x.cls === "proposal-event" || x.cls === "proposal-correction").length, proposalEvents: groups.size, competingEvents: competing,
@@ -252,6 +301,7 @@ export function buildPlan(records, invitees) {
     over24hCap: Math.max(0, total - CAPS.proposalsPer24h), daysAtCap: Math.ceil(total / CAPS.proposalsPer24h),
     overSubmissionCaps: oversizeEvents + rel.oversize,
     allowlist: { listed: allow.length - held, held, inviteesMissing: invitees == null ? 1 : 0 },
+    planGaps,
   };
   return { rows: all, summary };
 }

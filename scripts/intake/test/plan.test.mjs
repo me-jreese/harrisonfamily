@@ -134,3 +134,93 @@ test("plan: a missing invitees file is counted, a bad key and a bad header are c
   s3.store.set("intake-test/out/review.csv", "a,b\n1,2\n");
   await assert.rejects(h({ action: "plan" }), (e) => e.code === "review_header_mismatch");
 });
+
+// ---- plan columns (HFY-TSK-456): given, surname, event_type, date_text, precision, source_key and citation_page on every planned row. SYNTHETIC names only.
+import { nameParts } from "../plan.mjs";
+
+test("nameParts: surname-first, parenthesized maiden, all-caps, chains, honorifics, suffix, placeholder", () => {
+  const p = (s) => { const { given, surname } = nameParts(s); return [given, surname]; };
+  assert.deepEqual(p("Zeta, Alma Rose"), ["Alma Rose", "Zeta"]);
+  assert.deepEqual(p("Alma Rose Zeta"), ["Alma Rose", "Zeta"]);
+  assert.deepEqual(p("Alma (Quill) Zeta"), ["Alma", "Zeta"]);
+  assert.deepEqual(p("Alma Zeta (Quill)"), ["Alma", "Zeta"]);
+  assert.deepEqual(p("ALMA ROSE ZETA"), ["Alma Rose", "Zeta"]);
+  assert.deepEqual(p("ZETA, ALMA"), ["Alma", "Zeta"]);
+  assert.deepEqual(p("Zeta Quill, Alma"), ["Alma", "Zeta Quill"]);
+  assert.deepEqual(p("Alma Zeta-Quill"), ["Alma", "Zeta-Quill"]);
+  assert.deepEqual(p("Dr. Alma Zeta Jr."), ["Alma", "Zeta"]);
+  assert.deepEqual(p("Zeta, Alma Jr"), ["Alma", "Zeta"]);
+  assert.deepEqual(p("Alma O'Quill"), ["Alma", "O'Quill"]);
+  assert.deepEqual(p("Alma Zeta (1950)"), ["Alma", "Zeta"]);
+  assert.deepEqual(p("Alma"), ["Alma", ""]);
+  assert.deepEqual(nameParts("Alma (Quill) Zeta").flags, ["name-alias"]);
+  assert.ok(nameParts("Dr. Alma Zeta Jr.").flags.includes("name-suffix"));
+  assert.deepEqual(p("none"), ["", ""]);
+  assert.deepEqual(p(""), ["", ""]);
+  assert.deepEqual(p("1950"), ["", ""]);
+});
+
+test("plan: new-person-gramps rows carry name, event, date text as written, precision and source for every shape", async () => {
+  n = 1000;
+  const NP = (str, ev, date, key) => R("facts:np.tsv:" + n, "fact:new-person", `${str} | ${ev} | ${date}`.trim(), "", "", A, "", key);
+  const rows = [
+    NP("Zeta, Alma Rose", "death", "12 May 1999", "np.tsv:r1|zeta alma rose|death|1999/5/12"),
+    NP("Alma (Quill) Zeta", "born", "about 1901", "np.tsv:r2|alma quill zeta|born|1901//"),
+    NP("BERT NOVA", "buried", "1902", "np.tsv:r3|bert nova|buried|1902//"),
+    NP("Cora Vale", "marriage", "1930", "np.tsv:r4|cora vale|marriage|1930//"),
+    NP("Dan Vale", "baptism", "1905", "np.tsv:r5|dan vale|baptism|1905//"),
+    NP("Eli Wren", "death", "before 1950", "np.tsv:r6|eli wren|death|1950//"),
+    NP("Fay Wren", "death", "1990", "np.tsv:r7|fay wren|death|1990//;np.tsv:r8|fay wren|death|1990//"),
+  ];
+  const s3 = seeded();
+  s3.store.set("intake-test/out/review.csv", csvOf([HEAD, ...rows]));
+  const res = await createHandler({ s3, env: ENV, log: () => {} })({ action: "plan", reviewKey: "out/review.csv" });
+  const out = parseCsv(s3.store.get("intake-test/out/apply-plan.csv"));
+  const col = (c) => out[0].indexOf(c);
+  const get = (r, ...cs) => cs.map((c) => r[col(c)]);
+  const r = out.slice(1);
+  assert.equal(r.length, 7);
+  assert.deepEqual(get(r[0], "class", "given", "surname", "event_type", "date_text", "precision", "source_key", "citation_page"), ["new-person-gramps", "Alma Rose", "Zeta", "Death", "12 May 1999", "day", "np.tsv:r1", "r1"]);
+  assert.deepEqual(get(r[1], "given", "surname", "event_type", "date_text", "precision"), ["Alma", "Zeta", "Birth", "about 1901", "about"]);
+  assert.ok(r[1][col("flags")].includes("name-alias"));
+  assert.deepEqual(get(r[2], "given", "surname", "event_type", "date_text"), ["Bert", "Nova", "Burial", "1902"]);
+  assert.deepEqual(get(r[3], "event_type", "precision"), ["Marriage", "year"]);
+  assert.deepEqual(get(r[4], "event_type"), ["Other"]);
+  assert.ok(r[4][col("flags")].includes("event-other"));
+  assert.deepEqual(get(r[5], "date_text", "precision"), ["before 1950", "before"]);
+  assert.deepEqual(get(r[6], "source_key", "citation_page"), ["np.tsv:r7;np.tsv:r8", "r7;r8"]);
+  const g = res.planGaps["new-person-gramps"];
+  assert.deepEqual(g, { rows: 7, given: 0, surname: 0, eventType: 0, dateText: 0 });
+  const text = JSON.stringify(res);
+  for (const x of ["Zeta", "Alma", "Nova", "Wren", "Vale"]) assert.ok(!text.includes(x), "response carries a name");
+});
+
+test("plan: proposal rows and relatives carry names, event, date and source; planGaps counts what is still empty", async () => {
+  const { s3, res } = await runPlan();
+  const out = parseCsv(s3.store.get("intake-test/out/apply-plan.csv"));
+  const col = (c) => out[0].indexOf(c);
+  const rows = out.slice(1);
+  const death = rows.find((r) => r[col("kind")] === "fact:adds-death-date" && r[col("event_type")] === "Death");
+  assert.deepEqual([death[col("given")], death[col("surname")]], ["Pat", "Sample"]);
+  const dad = rows.find((r) => r[col("kind")] === "father_name");
+  assert.deepEqual([dad[col("given")], dad[col("surname")], dad[col("source_key")], dad[col("citation_page")]], ["Carl", "Sample", "form", "form:1"]);
+  assert.deepEqual(Object.keys(res.planGaps).sort(), Object.keys(res.byClass).sort());
+  assert.equal(res.planGaps["new-relative"].given, 0);
+  assert.equal(res.planGaps["new-relative"].surname, 0);
+  assert.equal(res.planGaps["proposal-event"].eventType, 0);
+  assert.equal(res.planGaps["proposal-event"].dateText, 0);
+  assert.equal(res.planGaps["new-person-gramps"].rows, 3);
+  assert.equal(res.planGaps["new-person-gramps"].given + res.planGaps["new-person-gramps"].surname + res.planGaps["new-person-gramps"].eventType + res.planGaps["new-person-gramps"].dateText, 0);
+});
+
+test("plan: a surname-first relative and a lone-token name", async () => {
+  n = 2000;
+  const rows = [R("form:9", "child", "Quill, Lena (1980)", "", "I0007", A), R("form:9", "spouse", "Moss", "", "I0007", A), R("form:9", "father_name", "MAX QUILL", "", "I0007", A)];
+  const s3 = seeded();
+  s3.store.set("intake-test/out/review.csv", csvOf([HEAD, ...rows]));
+  const res = await createHandler({ s3, env: ENV, log: () => {} })({ action: "plan", reviewKey: "out/review.csv" });
+  const out = parseCsv(s3.store.get("intake-test/out/apply-plan.csv"));
+  const col = (c) => out[0].indexOf(c);
+  assert.deepEqual(out.slice(1).map((r) => [r[col("given")], r[col("surname")], r[col("birth_year")]]), [["Lena", "Quill", "1980"], ["Moss", "", ""], ["Max", "Quill", ""]]);
+  assert.equal(res.planGaps["new-relative"].surname, 1);
+});
