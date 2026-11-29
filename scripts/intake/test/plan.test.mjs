@@ -224,3 +224,30 @@ test("plan: a surname-first relative and a lone-token name", async () => {
   assert.deepEqual(out.slice(1).map((r) => [r[col("given")], r[col("surname")], r[col("birth_year")]]), [["Lena", "Quill", "1980"], ["Moss", "", ""], ["Max", "Quill", ""]]);
   assert.equal(res.planGaps["new-relative"].surname, 1);
 });
+
+test("plan: manual rows carry the value the local apply step needs (related id, form value, other events, lone-word alias)", async () => {
+  const { buildPlan: build, otherEventType, planCsvRows } = await import("../plan.mjs");
+  const rec = (o) => ({ row: "1", status: "accept", why: "", rowKey: "", tree_value: "", form_value: "", candidate_id: "", source: "form:9", kind: "", ...o });
+  const { rows } = build([
+    rec({ source: "manual", kind: "merge-duplicate-person", candidate_id: "I0001;I0002" }),
+    rec({ source: "manual", kind: "add-alias", candidate_id: "I0003", form_value: "Zorble" }),
+    rec({ kind: "father_year", candidate_id: "I0004", form_value: "1931" }),
+    rec({ kind: "mother_name", candidate_id: "I0005", tree_value: "Some Other", form_value: "Quilla Nomad" }),
+    rec({ source: "facts:f.tsv:r1", kind: "fact:other-event", candidate_id: "I0006", form_value: "Pat Example | residence | 1940", rowKey: "f.tsv:r1|x" }),
+  ], null);
+  const by = (k) => rows.find((r) => r.kind === k);
+  const merge = by("manual:merge-duplicate-person");
+  assert.deepEqual([merge.person_id, merge.related_id], ["I0001", "I0002"]);
+  const alias = by("manual:add-alias");
+  assert.deepEqual([alias.given, alias.surname], ["", "Zorble"]);
+  const fy = by("father_year");
+  assert.deepEqual([fy.person_id, fy.relation, fy.form_value], ["I0004", "father", "1931"]);
+  const mn = by("mother_name");
+  assert.deepEqual([mn.cls, mn.relation, mn.given, mn.surname], ["manual-gramps", "mother", "Quilla", "Nomad"]);
+  const ev = by("fact:other-event");
+  assert.deepEqual([ev.cls, ev.person_id, ev.event_type, ev.date_text], ["manual-gramps", "I0006", "Residence", "1940"]);
+  assert.equal(otherEventType("Census of 1940"), "Census");
+  assert.equal(otherEventType("something odd"), "Other");
+  const cells = planCsvRows(rows);
+  assert.deepEqual(cells[0].slice(-2), ["related_id", "form_value"]);
+});

@@ -17,7 +17,7 @@ spec.loader.exec_module(ia)
 
 def write_plan(path, rows, header=None):
     header = header or ["plan_row", "review_row", "class", "kind", "person_id", "relation", "event_type", "date_text", "precision", "source_key",
-                        "citation_page", "given", "surname", "birth_year", "email", "existing_value", "reason", "flags", "state"]
+                        "citation_page", "given", "surname", "birth_year", "email", "existing_value", "reason", "flags", "state", "related_id", "form_value"]
     with open(path, "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(header)
@@ -112,6 +112,23 @@ class Refusals(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(self.run_cli(["--tree-path", d, "--plan", os.path.join(d, "missing.csv")])[0], 64)
             self.assertEqual(self.run_cli(["--plan", "x.csv"])[0], 64)
+
+    def test_report_path_inside_the_repository_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            plan = os.path.join(d, "plan.csv")
+            write_plan(plan, [])
+            inside = os.path.join(os.path.dirname(SCRIPT), "..", "..", "report-must-not-exist.csv")
+            code, out = self.run_cli(["--tree-path", d, "--plan", plan, "--report", inside])
+            self.assertEqual(code, 64)
+            self.assertIn("inside the repository", out)
+            self.assertFalse(os.path.exists(inside))
+            self.assertTrue(ia.inside_repository(os.path.join(os.path.dirname(SCRIPT), "x.csv")))
+            self.assertFalse(ia.inside_repository(os.path.join(d, "x.csv")))
+
+    def test_event_type_names_and_same_name_rules_are_plain_data(self):
+        self.assertEqual(ia.EVENT_TYPES["christening"], "Christening")
+        self.assertEqual(sorted(ia.CUSTOM_EVENT_TYPES), ["Funeral", "Obituary", "Other"])
+        self.assertEqual(ia.make_key("merge", "I1", "I2"), ia.make_key("merge", "i1", "I2"))
 
 
 if __name__ == "__main__":
