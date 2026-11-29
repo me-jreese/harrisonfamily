@@ -27,18 +27,12 @@
     dateUnknown: "date unknown",
     download: "download",
     living: "living",
-    statusUnknown: "status unknown",
-    helpFillIn: "help fill in",
     deceasedUnknown: "died, year unknown" // HFY-TSK-445: only for the confirmed-deceased mark (DECEASED_UNKNOWN_COPY in life-state-words.js, pinned)
   };
-  // lifeStateV1 (HFY-TSK-427, HFY-ISS-031, rulings P5-R2 to P5-R5), display only. This classic script cannot import islands/src/lib/life-state-copy.js or
-  // shared/life-state.mjs, so it carries the same two strings, the same rule and the same one-request evidence read, and
+  // Explicit facts only (HFY-TSK-447, ruling P5-R11), display only. A profile says "living" only for a person an admin marked "confirmed living", and
+  // names a death only for a recorded death date or the "confirmed deceased" mark. "No death date" never implies "living". This classic script cannot
+  // import islands/src/lib/life-state-copy.js, so it carries the same rule and the same one-request read of GET /api/life-state, and
   // tests/client/person-page-life-state.test.mjs pins every copy equal to the originals. It never changes what is hidden for privacy.
-  const NO_BIRTH_YEAR_COPY = "birth year unknown"; // io can switch this to "status unknown" (and life-state-copy.js with it)
-  const HELP_FILL_IN_HREF = "/me/dates/"; // shown only with lifeDatesV1 on
-  const HIDE_STORIES_FOR_UNKNOWN = false; // P5-R2: written stories and Gramps notes STAY for a person of unknown status; io can flip this one constant
-  const LS_THRESHOLD_YEARS = 85;
-  const LS_EVIDENCE_MONTHS = 24;
   // #person-content order (contract with islands/src/islands/person.jsx, which appends #hfy-person-comments last).
   const SECTION_ORDER = [
     ["person-hero-section", null],
@@ -112,7 +106,7 @@
   // HFY-TSK-379: familyVizHourglass (with familyViz) holds the frame back the same way, because the hourglass tree (islands) takes its place; it wins over
   // the mini view. The frame is drawn when the visitor picks "cards" with the mini view off, and when the hourglass cannot be drawn.
   let personMiniOn = false;
-  let lifeStateData = null; // lifeStateV1: {enabled, evidence, confirmed (permanent living marks), deceased (permanent deceased marks), now, helpLink}; null or {enabled: false} = today's words
+  let lifeStateData = null; // lifeStateV1: {enabled, evidence, confirmed (permanent living marks), deceased (permanent deceased marks), now}; null or {enabled: false} = no marks, so no "living" and no death word
   let lastRendered = null;
   // HFY-TSK-445: an admin ticked "confirmed living" or "confirmed deceased" (islands/src/islands/life-dates.jsx): redraw the header line at once.
   document.addEventListener("hfy:life-state-changed", (event) => {
@@ -120,7 +114,7 @@
     if (!detail || !detail.ls || detail.ls.enabled !== true || !lastRendered) {
       return;
     }
-    lifeStateData = Object.assign({}, detail.ls, { helpLink: lifeStateData ? lifeStateData.helpLink === true : false });
+    lifeStateData = Object.assign({}, detail.ls);
     const old = document.querySelector("#person-hero .person-lifespan");
     const markup = renderLifespan(lastRendered.person);
     if (old && markup) {
@@ -343,8 +337,7 @@
       }
     }
     renderMediaGallery(person);
-    const hideStories = HIDE_STORIES_FOR_UNKNOWN && lifeIsUnknown(lifeStateData, { id: personId, living: person.isLiving === true, birthYear: person.lifespan && person.lifespan.birth && person.lifespan.birth.year });
-    renderStories(hideStories ? Object.assign({}, person, { notes: [] }) : person);
+    renderStories(person);
     toggleSection("person-events-section", hasEvents);
     toggleSection("person-family-section", true);
     toggleSection("person-media-section", true);
@@ -460,40 +453,31 @@
     section.classList.remove("d-none");
   }
 
-  // "1874 – 1951 · Pointe Coupee Parish" in text.dim; living people get the word "living" after it, never a badge.
-  // lifeStateV1: a person whose state is unknown reads "born 1920 · <place> · status unknown", or "birth year unknown" with no birth year,
-  // never "living" and never an age; "help fill in" links to the life dates queue only with lifeDatesV1 on.
+  // "1874 – 1951 · Pointe Coupee Parish" in text.dim. Only recorded facts (HFY-TSK-447, P5-R11): a recorded death year makes the range; a person with
+  // no recorded death and no mark reads "born 1983" (no open dash, no age, no status word, no link); the word "living" follows only a confirmed-living
+  // mark; "died, year unknown" only the confirmed-deceased mark. The years section (edit years) is the one place that lists every recorded date.
   function renderLifespan(person) {
     const life = person.lifespan || {};
     const living = person.isLiving === true;
     const born = yearOf(life.birth);
     const died = living ? null : yearOf(life.death);
     const place = placeOf(life.birth) || placeOf(life.death);
-    if (lifeIsMarkedDeceased(lifeStateData, { id: personIdOf(person), living })) {
+    const id = personIdOf(person);
+    if (lifeIsMarkedDeceased(lifeStateData, { id, living })) {
       // HFY-TSK-445: the confirmed-deceased mark with no death date: "born 1920 · <place> · died, year unknown"
-      const parts = [born ? `born ${born}` : NO_BIRTH_YEAR_COPY, place, VOICE.deceasedUnknown].filter(Boolean).map(escapeHtml);
+      const parts = [born ? `born ${born}` : "", place, VOICE.deceasedUnknown].filter(Boolean).map(escapeHtml);
       return `<p class="person-lifespan" data-life-state="deceased-unknown">${parts.join(" · ")}</p>`;
-    }
-    if (lifeIsUnknown(lifeStateData, { id: personIdOf(person), living, birthYear: life.birth && life.birth.year })) {
-      const parts = [born ? `born ${born}` : NO_BIRTH_YEAR_COPY, place].filter(Boolean).map(escapeHtml);
-      if (born) {
-        parts.push(`<span class="person-living">${VOICE.statusUnknown}</span>`);
-      }
-      if (lifeStateData.helpLink === true) {
-        parts.push(`<a class="person-life-help" href="${HELP_FILL_IN_HREF}">${VOICE.helpFillIn}</a>`);
-      }
-      return `<p class="person-lifespan" data-life-state="unknown">${parts.join(" · ")}</p>`;
     }
     let years = "";
     if (born && died) {
       years = `${born} – ${died}`;
     } else if (born) {
-      years = living ? born : `${born} –`;
+      years = `born ${born}`;
     } else if (died) {
-      years = `– ${died}`;
+      years = `died ${died}`;
     }
     const parts = [years, place].filter(Boolean).map(escapeHtml);
-    if (living) {
+    if (lifeIsMarkedLiving(lifeStateData, { id, living })) {
       parts.push(`<span class="person-living">${VOICE.living}</span>`);
     }
     return parts.length ? `<p class="person-lifespan">${parts.join(" · ")}</p>` : "";
@@ -503,30 +487,8 @@
     return (lastRendered && lastRendered.person === person ? lastRendered.personId : null) || person.grampsId || "";
   }
 
-  // lifeStateV1: the rule of shared/life-state.mjs for a person the published data calls living (a person with a recorded death, or with no
-  // flag at all, is never touched). Unknown = no evidence inside 24 months and either no birth year or one more than 85 years back.
-  function lsYear(v) {
-    if (typeof v === "number") return Number.isInteger(v) && v > 0 ? v : null;
-    if (typeof v === "string" && /^\s*\d{1,4}\s*$/.test(v)) {
-      const n = Number(v);
-      return n > 0 ? n : null;
-    }
-    return null;
-  }
-
-  function lsInWindow(value, now) {
-    const d = value === null || value === undefined || value === "" || typeof value === "boolean" ? null : new Date(value);
-    if (!d || Number.isNaN(d.getTime()) || d.getTime() > now.getTime()) {
-      return false;
-    }
-    const cutoff = new Date(now.getTime());
-    const day = cutoff.getUTCDate();
-    cutoff.setUTCDate(1);
-    cutoff.setUTCMonth(cutoff.getUTCMonth() - LS_EVIDENCE_MONTHS);
-    cutoff.setUTCDate(Math.min(day, new Date(Date.UTC(cutoff.getUTCFullYear(), cutoff.getUTCMonth() + 1, 0)).getUTCDate()));
-    return d.getTime() >= cutoff.getTime();
-  }
-
+  // Explicit-facts rule (shared/life-state.mjs markedLiving / the marks of GET /api/life-state): a person the published data calls living (no death
+  // recorded, who.living === true) reads "living" only with a confirmed-living mark. Evidence and age never decide a display word.
   function lsMark(value) {
     return typeof value === "string" && value !== "" && !Number.isNaN(new Date(value).getTime());
   }
@@ -537,34 +499,24 @@
     return Boolean(ls && ls.enabled === true && who && who.living === true && who.id && ls.deceased && lsMark(ls.deceased[who.id]));
   }
 
-  function lifeIsUnknown(ls, who) {
-    if (!ls || ls.enabled !== true || !who || who.living !== true) {
-      return false;
-    }
-    const now = new Date(ls.now || Date.now());
-    const id = who.id;
-    // HFY-TSK-445: both marks are permanent (no window): a living mark means "living", a deceased mark means "deceased, year unknown".
-    if ((ls.evidence && id && lsInWindow(ls.evidence[id], now)) || (ls.confirmed && id && lsMark(ls.confirmed[id])) || (ls.deceased && id && lsMark(ls.deceased[id]))) {
-      return false;
-    }
-    const born = lsYear(who.birthYear);
-    return !(born !== null && now.getUTCFullYear() - born <= LS_THRESHOLD_YEARS);
+  function lifeIsMarkedLiving(ls, who) {
+    return Boolean(ls && ls.enabled === true && who && who.living === true && who.id && ls.confirmed && lsMark(ls.confirmed[who.id]) && !(ls.deceased && lsMark(ls.deceased[who.id])));
   }
 
   // lifeStateV1: the one GET /api/life-state of the page, shared with the islands bundle through window.HFYLifeState (same shape as
-  // lib/life-state-client.js). Flag off: no request. A failed read is "no evidence" (fail closed), never a reason to say "living".
+  // lib/life-state-client.js). Flag off: no request. A failed read is "no marks" (fail closed), never a reason to say "living".
   function loadLifeStateData() {
     if (window.HFYLifeState) {
-      return Promise.resolve(window.HFYLifeState).then((v) => withHelpLink(v));
+      return Promise.resolve(window.HFYLifeState);
     }
     const run = waitForFeatureFlags(2000)
       .then((ff) => (ff && typeof ff.resolveFlags === "function" ? ff.resolveFlags() : null))
       .catch(() => null)
       .then(async (flags) => {
         if (!flags || flags.lifeStateV1 !== true) {
-          return { enabled: false, helpLink: false };
+          return { enabled: false };
         }
-        const base = { enabled: true, evidence: {}, confirmed: {}, deceased: {}, now: new Date(), helpLink: flags.lifeDatesV1 === true };
+        const base = { enabled: true, evidence: {}, confirmed: {}, deceased: {}, now: new Date() };
         try {
           const res = await dataFetch("/api/life-state", { credentials: "same-origin", headers: { Accept: "application/json" } }, { interactive: false });
           const body = res && res.ok ? await res.json() : null;
@@ -583,22 +535,12 @@
             base.deceased = fold(body.deceased);
           }
         } catch (err) {
-          // no evidence: people past the threshold read "status unknown"
+          // no marks: nobody reads "living" or a death word
         }
         return base;
       });
     window.HFYLifeState = run;
-    return run.then((v) => withHelpLink(v));
-  }
-
-  function withHelpLink(v) {
-    if (!v || v.enabled !== true || v.helpLink !== undefined) {
-      return v;
-    }
-    return waitForFeatureFlags(2000)
-      .then((ff) => (ff && typeof ff.resolveFlags === "function" ? ff.resolveFlags() : null))
-      .catch(() => null)
-      .then((flags) => Object.assign({}, v, { helpLink: Boolean(flags) && flags.lifeDatesV1 === true }));
+    return run;
   }
 
   function yearOf(moment) {
@@ -840,12 +782,11 @@
     const link = relative.grampsId
       ? `<a href="/person/?id=${encodeURIComponent(relative.grampsId)}" class="family-link">${name}</a>`
       : `<span class="family-name">${name}</span>`;
-    let state = relative.isLiving === true ? VOICE.living : "";
+    let state = "";
     if (lifeIsMarkedDeceased(lifeStateData, { id: relative.grampsId, living: relative.isLiving === true })) {
       state = VOICE.deceasedUnknown; // HFY-TSK-445
-    } else if (lifeIsUnknown(lifeStateData, { id: relative.grampsId, living: relative.isLiving === true, birthYear: relative.lifespan && relative.lifespan.birth && relative.lifespan.birth.year })) {
-      // lifeStateV1: no birth year and no age here, only the state (a relative's birth year is not shown in this list today)
-      state = lsYear(relative.lifespan && relative.lifespan.birth && relative.lifespan.birth.year) !== null ? VOICE.statusUnknown : NO_BIRTH_YEAR_COPY;
+    } else if (lifeIsMarkedLiving(lifeStateData, { id: relative.grampsId, living: relative.isLiving === true })) {
+      state = VOICE.living; // HFY-TSK-447: only a confirmed-living mark
     }
     const meta = [label, state].filter(Boolean);
     return `<li class="family-member">${link}${meta.length ? `<span class="family-meta">${meta.join(" · ")}</span>` : ""}</li>`;

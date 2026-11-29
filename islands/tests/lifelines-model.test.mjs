@@ -7,7 +7,12 @@ import { MAX_LINES, axisOf, branchesOf, buildLifelines, tableOf, fadeWidth, mark
 import { parseGraph } from "../src/lib/family-graph.js";
 import { synthGraph } from "./fixtures/graph-synth.mjs";
 
-const fixture = () => parseGraph(readFileSync(new URL("./fixtures/lifelines-graph.json", import.meta.url), "utf8"));
+// I8031 is the fixture's living person; HFY-TSK-447: an open line to today and the word "living" need a confirmed-living mark (what markLifeState sets), so the fixture marks them.
+const fixture = ({ marked = true } = {}) => {
+  const g = parseGraph(readFileSync(new URL("./fixtures/lifelines-graph.json", import.meta.url), "utf8"));
+  if (marked) g.person("I8031").lifeLiving = true;
+  return g;
+};
 const TODAY = 2026;
 const row = (m, id) => m.rows.find((r) => r.id === id);
 const idx = (m, id) => m.rows.findIndex((r) => r.id === id);
@@ -17,9 +22,12 @@ test("markOf: a line, a dot for one known year, a living line to today, an appro
   assert.equal(markOf({ birthYear: 1880, deathYear: 1950, living: false, yearApprox: true }, TODAY).fuzzy, true);
   assert.deepEqual(markOf({ birthYear: 1932, deathYear: null, living: false }, TODAY), { kind: "dot", start: 1932, end: 1932, ongoing: false, fuzzy: false });
   assert.deepEqual(markOf({ birthYear: null, deathYear: 1990, living: false }, TODAY), { kind: "dot", start: 1990, end: 1990, ongoing: false, fuzzy: false });
-  assert.deepEqual(markOf({ birthYear: 1990, deathYear: null, living: true }, TODAY), { kind: "line", start: 1990, end: TODAY, ongoing: true, fuzzy: false });
+  // HFY-TSK-447: an open line to today means "still alive": only a confirmed-living mark draws it; a published-living person with no mark is a dot at the birth year
+  assert.deepEqual(markOf({ birthYear: 1990, deathYear: null, living: true, lifeLiving: true }, TODAY), { kind: "line", start: 1990, end: TODAY, ongoing: true, fuzzy: false });
+  assert.deepEqual(markOf({ birthYear: 1990, deathYear: null, living: true }, TODAY), { kind: "dot", start: 1990, end: 1990, ongoing: false, fuzzy: false });
   // a living person's death year is never read
-  assert.equal(markOf({ birthYear: 1990, deathYear: 2001, living: true }, TODAY).end, TODAY);
+  assert.equal(markOf({ birthYear: 1990, deathYear: 2001, living: true, lifeLiving: true }, TODAY).end, TODAY);
+  assert.equal(markOf({ birthYear: 1990, deathYear: 2001, living: true }, TODAY).end, 1990);
   assert.equal(markOf({ birthYear: null, deathYear: null, living: true }, TODAY).kind, "none");
   assert.equal(markOf({ birthYear: null, deathYear: null, living: false }, TODAY).kind, "none");
   // a death year that is not after the birth year is a dot, never a backwards line
@@ -172,6 +180,7 @@ test("tableOf lists the same people as the lifelines, in order, with born, died 
   raw.people.find((p) => p.id === "I8031").birthPlace = "P1";
   raw.people.find((p) => p.id === "I8031").deathPlace = "P2";
   const g = parseGraph(JSON.stringify(raw));
+  g.person("I8031").lifeLiving = true;
   const m = buildLifelines(g, "I8010", { today: TODAY });
   const t = tableOf(g, m);
   assert.deepEqual(t.map((r) => r.id), m.rows.filter((r) => r.type === "line").map((r) => r.id));
@@ -184,7 +193,12 @@ test("tableOf lists the same people as the lifelines, in order, with born, died 
   assert.ok(focus.events.some((e) => e === "family with Wren Alder from about 1932, 2 children"));
   assert.ok(focus.events.some((e) => e === "family with Linnet Hollin, 1 child"), "an undated union has no year");
   const living = t.find((r) => r.id === "I8031");
-  assert.equal(living.died, "living");
+  assert.equal(living.died, "living", "a confirmed-living mark");
+  // HFY-TSK-447: the same person with no mark: no open line to today, no "living" word, no death word
+  const bare = parseGraph(JSON.stringify(raw));
+  const unmarked = tableOf(bare, buildLifelines(bare, "I8010", { today: TODAY })).find((r) => r.id === "I8031");
+  assert.equal(unmarked.died, "not recorded");
+  assert.equal(row(buildLifelines(fixture({ marked: false }), "I8010", { today: TODAY }), "I8031").mark.ongoing, false);
   assert.ok(!living.events.some((e) => /^(born|died) in /.test(e)), "a living person gets no place event");
   assert.equal(t.find((r) => r.id === "I8033").born, "unknown");
 });

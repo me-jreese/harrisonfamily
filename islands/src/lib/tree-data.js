@@ -2,7 +2,7 @@
 // runs every state in node. The island passes HFYFeatureFlags.dataFetch, which already refreshes the session once on a gate 401 and then
 // retries once (HFY-R66); a 401 that reaches loadGraph is therefore final.
 import { GraphError, parseGraph } from "./family-graph.js";
-import { NO_BIRTH_YEAR_COPY, STATUS_UNKNOWN_COPY, deceasedUnknownLine } from "./life-state-words.js";
+import { yearsLine } from "./life-state-words.js";
 
 export const GRAPH_URL = "/person/graph.json";
 
@@ -66,16 +66,9 @@ export function focusUrl(loc, id) {
   return `${loc.pathname}?${q.toString()}${loc.hash || ""}`;
 }
 
-const yearsOf = (p) => {
-  const b = p.birthYear == null ? null : `${p.yearApprox ? "about " : ""}${p.birthYear}`;
-  const d = p.deathYear == null ? null : String(p.deathYear);
-  if (p.lifeUnknown === true) return b ? `born ${b} \u00b7 ${STATUS_UNKNOWN_COPY}` : NO_BIRTH_YEAR_COPY; // lifeStateV1: never an age, never "living"
-  if (p.lifeDeceased === true) return deceasedUnknownLine(p.birthYear, { about: Boolean(p.yearApprox) }); // HFY-TSK-445: the confirmed-deceased mark, no year
-  if (b && d) return `${b} to ${d}`;
-  if (b) return p.living ? `born ${b}` : `${b} to unknown`;
-  if (d) return `died ${d}`;
-  return "years unknown";
-};
+// Explicit facts only (HFY-TSK-447, P5-R11): "1920 to 1990" and "died 1990" need a recorded death year; a person with none reads "born 1920" (no open range,
+// no "living" unless `lifeLiving`, the confirmed-living mark, no death word unless `lifeDeceased`, the confirmed-deceased mark). Nothing recorded: "years unknown".
+const yearsOf = (p) => yearsLine({ birthYear: p.birthYear, deathYear: p.deathYear, about: Boolean(p.yearApprox), markedLiving: p.lifeLiving === true, markedDeceased: p.lifeDeceased === true }) || "years unknown";
 export const yearsLabel = yearsOf;
 
 /** The polite live-region line for a new focus (viz.md section 12.1): "centred on Ada Example: 2 parents, 1 partner, 3 children". */

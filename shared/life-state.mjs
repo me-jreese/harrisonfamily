@@ -2,8 +2,9 @@
 //
 // The published `isLiving` flag means only "no death recorded" and stays exactly as it is: every protection that reads it (the graph
 // projection, the renderer, the search index, the edit-bundle hint, access requests, on this day) is pinned by
-// scripts/ci/test/life-state-pins.test.mjs and none of them may import this module. This rule only decides which of three words a
-// page may use. "unknown" never writes a death and never loosens a protection.
+// scripts/ci/test/life-state-pins.test.mjs and none of them may import this module. Since HFY-TSK-447 (ruling P5-R11) the pages do not print this engine's
+// "living" or "unknown": a page may say "living" only for a confirmed-living mark and name a death only for a recorded death or the confirmed-deceased mark
+// (displayState, below). lifeState stays for admin logic. "unknown" never writes a death and never loosens a protection.
 //
 // Base rule (P5-R3, P5-R4):
 //   deceased  a death is recorded (hasDeath true, or a deathYear present).
@@ -82,4 +83,18 @@ export function lifeStateDetail({ hasDeath, deathYear, birthYear, evidenceAt, co
 /** The display state of one person: "deceased", "living" or "unknown" (lifeStateDetail(input).state). */
 export function lifeState(input = {}) {
   return lifeStateDetail(input).state;
+}
+
+/**
+ * HFY-TSK-447 (io, ruling P5-R11): what a profile, a search row, a tree label, a lifeline or an On this day line may SAY about a person. A page says "living" (or an age,
+ * "turns n", a birthday celebration, an open range like "1983 -") only for a confirmed-living mark, and names a death only for a recorded death or the confirmed-deceased
+ * mark. "No death date entered" never implies "living", and activity evidence and age never put a word on a page: they stay admin logic in lifeState. Same precedence as
+ * lifeStateDetail (a recorded death beats the deceased mark beats the living mark). Returns "deceased" | "living" | "none"; never throws on odd input.
+ */
+export function displayState(input = {}) {
+  const { hasDeath, deathYear, markedLiving, markedDeceased } = input ?? {};
+  if (hasDeath === true || toYear(deathYear) !== null) return LIFE_STATE.deceased;
+  if (hasMark(markedDeceased)) return LIFE_STATE.deceased;
+  if (hasMark(markedLiving)) return LIFE_STATE.living;
+  return "none";
 }

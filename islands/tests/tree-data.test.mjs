@@ -52,7 +52,7 @@ test("URL helpers: focusParam, focusUrl keeps other parameters, signInHref retur
 
 test("yearsLabel and announce are in words", () => {
   assert.equal(yearsLabel(g.person("I9001")), "1900 to 1970");
-  assert.equal(yearsLabel(g.person("I9004")), "about 1928 to unknown");
+  assert.equal(yearsLabel(g.person("I9004")), "born about 1928");
   assert.equal(yearsLabel(g.person("I9007")), "born 1950");
   assert.equal(yearsLabel(g.person("I9011")), "years unknown");
   assert.equal(announce(g, "I9003"), "centred on Ada Example: 2 parents, 1 partner, 3 children");

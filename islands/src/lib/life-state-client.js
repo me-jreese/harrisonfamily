@@ -1,7 +1,7 @@
 // The client's one read of GET /api/life-state (HFY-TSK-427; the route is HFY-TSK-426, behind lifeStateV1 and 404 when off). With the flag
 // off: no request and `{enabled: false}`. With it on: one request per page load, memoised (and shared with 11ty/js/person-page.js through
-// `window.HFYLifeState`), failing CLOSED: an error, a signed-out page or a body that is not the contract means "no evidence", so people
-// older than the threshold read "status unknown" (never "living" by default). Nothing here writes anything.
+// `window.HFYLifeState`), failing CLOSED: an error, a signed-out page or a body that is not the contract means "no marks", so nobody reads "living" or a death word
+// (explicit facts only, HFY-TSK-447). Nothing here writes anything.
 import { api } from "./api.js";
 import { FLAG } from "./life-state-copy.js";
 
