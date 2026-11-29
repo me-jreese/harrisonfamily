@@ -255,7 +255,7 @@ async function runMatch({ s3, env, event }) {
   ]);
   const tel = R.telemetry();
   return { rows: rows.length, treePeople: tree.size, allowlistMissing, matched: m, diff: d, emails: em, facts: { rows: factRows, byStatus: facts }, headstoneSupersedes: hs.supersedes, headstoneSuperseded: hs.superseded, headstoneSupersedesTree: hs.supersedesTree, reviewRows: rv, ambiguousRows: ambiguous.length - 1, ...(RES.size || event.resolutionsKey ? { resolutionsApplied: usedRes.size, resolutionsAccepted, resolutionsUnknownKey: RES.size - usedRes.size, resolutionsUnknownId, resolutionsRows } : {}), dates: { strings: seenDate.size, gainedYear: gained, ambiguousResolved: resolvedByDate, byShape: Object.fromEntries(Object.entries(shapes).filter(([, v]) => v.strings || v.rowsGainedYear || v.ambiguousResolved)) }, gapRows: gap.length - 1, names: { ...R.telemetry(), contextRows: ctxRows, conflictSource },
-    dupPersons: dups.pairs.length, allowlistDup, rules: { yearGapDropped: tel.yearGapDropped, dateNear, dayDiffers, burialConsistent, spouseMarriedName: spouseMarried, spouseInTreeUnlinked: spouseUnlinked },
+    dupPersons: dups.pairs.length, allowlistDup, rules: { yearGapDropped: tel.yearGapDropped, lifeImpossible: tel.lifeImpossible, genMatch: tel.genMatch, genConflict: tel.genConflict, ageImplausible: tel.ageImplausible, sameNameResolved: tel.sameNameResolved, sameNameTies: tel.sameNameTies, dateNear, dayDiffers, burialConsistent, spouseMarriedName: spouseMarried, spouseInTreeUnlinked: spouseUnlinked },
     ...(event.compareLegacy === true ? { rulesDemoted: tel.rulesDemoted } : {}), ...(event.manualKey ? { manualRows, manualUnknownId } : {}) };
 }
 
