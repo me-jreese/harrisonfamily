@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULTS, LIFE_STATE, evidenceActive, lifeState } from "./life-state.mjs";
+import { DEFAULTS, LIFE_STATE, evidenceActive, lifeState, lifeStateDetail } from "./life-state.mjs";
 
 const NOW = new Date("2026-06-15T12:00:00Z");
 const Y = NOW.getUTCFullYear();
@@ -89,4 +89,45 @@ test("evidenceActive is pure over its arguments", () => {
   assert.equal(evidenceActive("2026-06-15T12:00:00Z", null, NOW, 0), true);
   assert.equal(evidenceActive(null, null, NOW, 24), false);
   assert.equal(evidenceActive("2026-01-31T00:00:00Z", null, new Date("2026-03-31T00:00:00Z"), 2), true);
+});
+
+// HFY-TSK-444: permanent admin marks, exclusive, with a fixed precedence.
+const detail = (o) => lifeStateDetail({ now: NOW, ...o });
+
+test("a recorded death beats every mark", () => {
+  assert.deepEqual(detail({ hasDeath: true, markedLiving: true }), { state: "deceased", yearUnknown: false, reason: "death-recorded" });
+  assert.deepEqual(detail({ deathYear: 1990, markedLiving: "2026-01-01", birthYear: Y - 10 }), { state: "deceased", yearUnknown: false, reason: "death-recorded" });
+  assert.equal(detail({ hasDeath: true, markedDeceased: true }).yearUnknown, false); // redundant mark, harmless
+});
+
+test("a deceased mark: deceased with the year unknown, whatever the age and evidence", () => {
+  assert.deepEqual(detail({ markedDeceased: true, birthYear: Y - 10, evidenceAt: NOW }), { state: "deceased", yearUnknown: true, reason: "marked-deceased" });
+  assert.equal(detail({ markedDeceased: "2020-01-01" }).state, "deceased");
+  assert.equal(lifeState({ now: NOW, markedDeceased: true }), "deceased");
+});
+
+test("a living mark: living whatever the age, and it never expires", () => {
+  assert.deepEqual(detail({ markedLiving: true, birthYear: Y - 120 }), { state: "living", yearUnknown: false, reason: "marked-living" });
+  assert.equal(detail({ markedLiving: "2016-06-15" }).state, "living"); // ten years old, no window
+  assert.equal(detail({ markedLiving: "2016-06-15", birthYear: Y - 120 }).reason, "marked-living");
+  assert.equal(detail({ markedLiving: new Date("1999-01-01") }).state, "living");
+});
+
+test("a deceased mark beats a living mark if both are ever supplied", () => {
+  assert.equal(detail({ markedLiving: true, markedDeceased: true }).state, "deceased");
+});
+
+test("no mark: false, null, empty and an invalid date are not marks", () => {
+  for (const v of [false, null, undefined, "", "not a date"]) {
+    assert.equal(detail({ markedLiving: v, markedDeceased: v }).state, "unknown");
+  }
+});
+
+test("without marks the old rule stands, with its reason", () => {
+  assert.deepEqual(detail({ evidenceAt: "2026-06-01" }), { state: "living", yearUnknown: false, reason: "evidence" });
+  assert.equal(detail({ confirmedLivingAt: "2020-01-01" }).state, "unknown"); // the legacy windowed input still expires
+  assert.deepEqual(detail({ birthYear: Y - 40 }), { state: "living", yearUnknown: false, reason: "age" });
+  assert.deepEqual(detail({ birthYear: Y - 90 }), { state: "unknown", yearUnknown: false, reason: "age" });
+  assert.deepEqual(detail({}), { state: "unknown", yearUnknown: false, reason: "no-birth-year" });
+  assert.deepEqual(lifeStateDetail(), { state: "unknown", yearUnknown: false, reason: "no-birth-year" });
 });

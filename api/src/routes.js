@@ -160,17 +160,27 @@ export const ROUTES = defineRoutes([
   // Life state (HFY-TSK-426, HFY-ISS-031; rulings P5-R4 and P5-R5), dark until lifeStateV1 is on (or the caller is uat). DISPLAY ONLY: the activity evidence behind "living" and
   // "status unknown" and the admin's "confirmed living" mark. Session routes with no MCP tool and no policy row. The remove route is lifeState.unconfirm, never *.delete.
   {
-    name: "lifeState.get", method: "GET", path: "/life-state", summary: "Who counts as active in the last 24 months, for the life-state display: {asOf, evidence: [{person (Gramps ID), at (YYYY-MM-DD)}], confirmed: [{person, at}]}, in-window entries only; never an email or an account id (no MCP tool)",
+    name: "lifeState.get", method: "GET", path: "/life-state", summary: "The life-state display data: {asOf, evidence: [{person (Gramps ID), at (YYYY-MM-DD)}] (activity in the last 24 months), confirmed: [{person, at}] (permanent confirmed-living marks, those of a person with no death recorded), deceased: [{person, at}] (permanent confirmed-deceased marks)}; never an email or an account id (no MCP tool)",
     gate: requireFeature("lifeStateV1"),
     handler: async (c) => ok(await c.lifeState.get()),
   },
   {
-    name: "lifeState.confirm", method: "POST", path: "/life-state/confirm", summary: "Admins only: mark a person confirmed living {person (Gramps ID), at? (a past YYYY-MM-DD or UTC timestamp, default now)}: 200 {person, at}; renews an existing mark; 403 forbidden, 400 validation, 404 not_found (no MCP tool)",
+    name: "lifeState.confirm", method: "POST", path: "/life-state/confirm", summary: "Admins only (an alias of mark living): mark a person confirmed living {person (Gramps ID), at? (a past YYYY-MM-DD or UTC timestamp, default now)}: 200 {person, at}; renews an existing mark; 409 has_death_date, 403 forbidden, 400 validation, 404 not_found (no MCP tool)",
     gate: requireFeature("lifeStateV1"),
     handler: async (c) => ok(await c.lifeState.confirm(c.body)),
   },
   {
-    name: "lifeState.unconfirm", method: "DELETE", path: "/life-state/confirm/:person", summary: "Admins only: remove a person's confirmed-living mark: 204, idempotent; 403 forbidden (no MCP tool)",
+    name: "lifeState.mark", method: "POST", path: "/life-state/mark", summary: "Admins only: set a permanent mark {person (Gramps ID), state: living | deceased | none}: 200 {person, state, at} (none removes either mark, at null); a deceased mark on a person with a recorded death is 200 {state: unchanged, reason: has_death_date}; 409 has_death_date for a living mark on one; 403 forbidden, 400 validation, 404 not_found, 503 unavailable (no MCP tool)",
+    gate: requireFeature("lifeStateV1"),
+    handler: async (c) => ok(await c.lifeState.mark(c.body)),
+  },
+  {
+    name: "lifeState.bulk", method: "POST", path: "/life-state/bulk", summary: "Admins only: mark many people {state: living | deceased, ids: [Gramps IDs, at most 500]}: 200 {updated, unchanged, hasDeath, unknown: [ids], invalid: [strings], total}; 413 too_large, 422 empty, 400 validation, 403 forbidden, 503 unavailable (no MCP tool)",
+    gate: requireFeature("lifeStateV1"),
+    handler: async (c) => ok(await c.lifeState.bulk(c.body)),
+  },
+  {
+    name: "lifeState.unconfirm", method: "DELETE", path: "/life-state/confirm/:person", summary: "Admins only (an alias of mark none): remove a person's mark, either state: 204, idempotent; 403 forbidden (no MCP tool)",
     gate: requireFeature("lifeStateV1"),
     handler: async (c) => { await c.lifeState.unconfirm(c.params.person); return ok(undefined, 204); },
   },

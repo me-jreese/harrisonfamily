@@ -91,11 +91,11 @@ describe("On this day with lifeStateV1", () => {
     expect(await items(w, token)).toEqual(["birth:ITEST2"]);
   });
 
-  it("withLifeState asks for evidence only for a birth line old enough to depend on it, and never edits the index", () => {
+  it("withLifeState asks for evidence for a birth line of a person not published as deceased (a mark can drop one at any age), and never edits the index", () => {
     const idx = { year: [{ id: "birth:IA", kind: "birth", year: 1957, people: [{ grampsId: "IA", lifeState: "living" }] }, { id: "evt:m", kind: "marriage", year: 1900, people: [{ grampsId: "IB" }, { grampsId: "IC" }] }] };
     const asked = [];
     expect(withLifeState(idx, { nowMs: T0, evidence: (id) => { asked.push(id); } })).toBe(idx);
-    expect(asked).toEqual([]);
+    expect(asked).toEqual(["IA"]);
     const old = { year: [...idx.year, { id: "birth:ID", kind: "birth", year: 1920, people: [{ grampsId: "ID", lifeState: "living" }] }] };
     const out = withLifeState(old, { nowMs: T0, evidence: () => undefined });
     expect(out.year.map((i) => i.id)).toEqual(["birth:IA", "evt:m"]);

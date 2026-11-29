@@ -13,6 +13,7 @@ import { forbidden, originVerified } from "./origin.js";
 import { createPresignGet, createPresignPut } from "./presign.js";
 import { createGroupResolver, OWNER_GROUP, UAT_GROUP } from "./policy.js";
 import { configureFeatures, createFeatureGate, createFlagSource, DEFAULT_FLAGS_URL } from "./features.js";
+import { createPersonIndexReader } from "./life-state-index.js";
 import { createLabelResolver, createPersonExists, createPersonFacts, PERSON_KEY } from "./labels.js";
 import { createMcpMount, isMcpPath } from "./mcp.js";
 import { guardDobFromEnv } from "./guard.js";
@@ -89,6 +90,14 @@ const personExists = createPersonExists({
   load: async (grampsId) => {
     const o = await s3.send(new GetObjectCommand({ Bucket: env.MEDIA_BUCKET ?? "harrisonfamily-frontend", Key: PERSON_KEY(grampsId) }));
     return o.Body ? true : null;
+  },
+});
+
+// HFY-TSK-444: the life-state marks read person/index.json (who exists, who has a recorded death), read-only and cached 60 s, with the same PersonRecords grant as above.
+const readPersonIndex = createPersonIndexReader({
+  load: async () => {
+    const o = await s3.send(new GetObjectCommand({ Bucket: env.MEDIA_BUCKET ?? "harrisonfamily-frontend", Key: "person/index.json" }));
+    return JSON.parse(await o.Body.transformToString());
   },
 });
 
@@ -243,7 +252,7 @@ export const handler = async (event, context) => {
       subscriptions: new DynamoSubscriptionStore(ddb, cmds, table),
       preferences: new DynamoPreferencesStore(ddb, cmds, table),
       inbox: createInboxStore(),
-      getAdmins, listMembers, personExists, getOwners: getGroups.owners,
+      getAdmins, listMembers, personExists, readPersonIndex, getOwners: getGroups.owners,
       presignGet: createPresignGet(), // the sync pull routes: snapshot and blob downloads, 300 s
       syncBucket: env.SYNC_BUCKET ?? "harrisonfamily-sync",
       presignPut: createPresignPut(), // signs content-type, no empty-body checksum (HFY-R58)

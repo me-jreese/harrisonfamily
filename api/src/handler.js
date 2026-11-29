@@ -178,7 +178,7 @@ export function createHandler(deps) {
     // HFY-TSK-387-0E: the Media Browser reads (GET /api/media, /api/media/:id). Thumbnails come from the published media index (deps.readMediaIndex); absent => 503, never an open list.
     const media = createMediaBrowser({ ctx: store, actor, content, readIndex: deps.readMediaIndex, publicBase: deps.mediaPublicBase, log });
     // HFY-TSK-426 (lifeStateV1, display only): the activity evidence and the admin's confirmed-living mark; on this day reads them to leave out a birthday line for someone whose status is unknown.
-    const lifeState = createLifeState({ ddb, cmds, table, actor, now, uid, accountIds: store.accountIds, personExists: deps.personExists, cache: lifeStateCache, log });
+    const lifeState = createLifeState({ ddb, cmds, table, actor, now, uid, accountIds: store.accountIds, personExists: deps.personExists, personIndex: deps.readPersonIndex, cache: lifeStateCache, log });
     const onThisDay = createOnThisDay({ ddb, cmds, table, actor, now, uid, source: deps.onThisDaySource, daysOn: () => featureOn("onThisDayDays"), lifeOn: () => featureOn("lifeStateV1"), lifeSnapshot: () => lifeState.snapshot(), cache: onThisDayCache, log });
     const subscriptions = createSubscriptions({ ...base, personExists: deps.personExists ?? (async () => { throw new Error("person lookup not configured"); }) });
     const contrib = createContribReader({ ddb, cmds, table, actor, now, log, accountIds: store.accountIds });

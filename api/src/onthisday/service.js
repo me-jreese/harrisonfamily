@@ -14,7 +14,7 @@ import { selectOnThisDay } from "./select.js";
 import { collectSource } from "./source.js";
 import { POLICY_VERSION, createIndexStore, indexOf } from "./store.js";
 import { pastYearPosts } from "./posts.js";
-import { DEFAULTS, LIFE_STATE, lifeState as sharedLifeState } from "../shared/life-state.mjs";
+import { LIFE_STATE, lifeState as sharedLifeState } from "../shared/life-state.mjs";
 
 export const CACHE_MS = 5 * 60_000;
 export const TZ_LIMIT = 840;
@@ -44,20 +44,22 @@ export const otdAuditId = (itemId) => `otd:${itemId}`;
  * recorded, no activity evidence in the window, and born more than 85 years ago. A birth line says "turns n this year" or "born n years ago", which states or implies a
  * living person with an age, so it is left out; every other item, and every birth line of a deceased person, is served exactly as before. The index is never changed
  * (it is shared and cached), the 110 and 100 year cutoffs and the residence rule of build.js and select.js are untouched, and the published isLiving flag is not read.
- * `evidence(personId)` returns { evidenceAt, confirmedLivingAt } (ms or undefined). It is asked only for a birth item old enough to matter.
+ * HFY-TSK-444: an admin's "confirmed deceased" mark (a death with no year) also leaves out the person's birth line at any age, and there is no death line to add (no
+ * death is recorded, so the builder made none); a "confirmed living" mark keeps the line whatever the age. A person published as deceased is never touched.
+ * `evidence(personId)` returns { evidenceAt, confirmedLivingAt, markedLiving, markedDeceased } (ms or undefined). It is asked for a birth item of a person not published as deceased.
  */
 export function withLifeState(index, { nowMs, evidence }) {
-  const nowYear = new Date(nowMs).getUTCFullYear();
   const year = Array.isArray(index?.year) ? index.year : [];
-  const old = (it) => it?.kind === "birth" && Number.isInteger(it.year) && it.people?.[0]?.lifeState !== "deceased" && nowYear - it.year > DEFAULTS.thresholdYears;
-  if (!year.some(old)) return index;
+  if (!year.some(lifeCandidate)) return index;
   const keep = year.filter((it) => {
-    if (!old(it)) return true;
+    if (!lifeCandidate(it)) return true;
     const ev = evidence(it.people[0].grampsId) ?? {};
-    return sharedLifeState({ hasDeath: false, birthYear: it.year, evidenceAt: ev.evidenceAt, confirmedLivingAt: ev.confirmedLivingAt, now: new Date(nowMs) }) !== LIFE_STATE.unknown;
+    return sharedLifeState({ hasDeath: false, birthYear: it.year, evidenceAt: ev.evidenceAt, confirmedLivingAt: ev.confirmedLivingAt, markedLiving: ev.markedLiving, markedDeceased: ev.markedDeceased, now: new Date(nowMs) }) === LIFE_STATE.living;
   });
   return keep.length === year.length ? index : { ...index, year: keep };
 }
+/** A birth item of a person not published as deceased: the only items withLifeState may drop. */
+const lifeCandidate = (it) => it?.kind === "birth" && Number.isInteger(it.year) && it.people?.[0]?.lifeState !== "deceased";
 
 const unavailable = () => new HttpError(503, "unavailable", "on this day is unavailable, try again later");
 const pad = (n) => String(n).padStart(2, "0");
@@ -159,16 +161,15 @@ export function createOnThisDay({ ddb, cmds, table, actor, now = () => Date.now(
   /** The index for a lifeStateV1 request: birth lines of "status unknown" people left out. An unreadable evidence source means no evidence (fewer lines, never more). */
   async function lifeView(view) {
     const nowMs = now();
-    let snap = { evidence: new Map(), confirmed: new Map() };
-    // The evidence is read only when a birth line is old enough to depend on it (withLifeState asks lazily; the first miss loads it once).
-    const probe = withLifeState(view, { nowMs, evidence: () => undefined });
-    if (probe === view) return view;
+    let snap = { evidence: new Map(), confirmed: new Map(), deceased: new Map() };
+    // The evidence and the marks are read only when there is a birth line of a person not published as deceased (a mark can drop one at any age); one load per container window.
+    if (!(Array.isArray(view?.year) ? view.year : []).some(lifeCandidate)) return view;
     try {
       if (typeof lifeSnapshot === "function") snap = await lifeSnapshot();
     } catch (e) {
       log.warn?.("onthisday life state evidence unavailable (no evidence used)", logSafeError(e));
     }
-    return withLifeState(view, { nowMs, evidence: (id) => ({ evidenceAt: snap.evidence.get(id), confirmedLivingAt: snap.confirmed.get(id) }) });
+    return withLifeState(view, { nowMs, evidence: (id) => ({ evidenceAt: snap.evidence.get(id), markedLiving: snap.confirmed.get(id), markedDeceased: snap.deceased?.get(id) }) });
   }
 
   async function readHidden() {
