@@ -59,8 +59,9 @@ test("match: confidences, diff classes, emails, outputs", async () => {
   // birth year same; father name same, year conflict; mother name+year same; spouse same; children: same, conflict, new
   assert.deepEqual(res.diff, { same: 6, new: 1, conflict: 2, "adds-birth-year": 0 });
   assert.deepEqual(res.emails, { total: 4, matched: 2, alreadyOnAllowlist: 1, new: 1, allowlistMismatch: 0 });
-  assert.deepEqual(res.facts.byStatus, { "adds-death-date": 1, same: 1, conflict: 1, "new-person": 1, ambiguous: 1, "no-match": 1, "other-event": 1, "conflict-source": 0 });
+  assert.deepEqual(res.facts.byStatus, { "adds-death-date": 1, same: 2, conflict: 0, "new-person": 1, ambiguous: 1, "no-match": 1, "other-event": 1, "conflict-source": 0 });
   assert.equal(res.facts.rows, 7);
+  assert.equal(res.rules.dateNear, 1, "a death one year off the tree is date:near, counted, and same");
   const out = (k) => s3.store.get(`intake-test/out/${k}`);
   const additions = JSON.parse(out("allowlist-additions.json"));
   assert.deepEqual(additions, { "ada.sample@example.com": "I0001" });

@@ -63,7 +63,8 @@ test("resolve: forms of one person land on the same id, with labelled evidence",
   const sp = res("Emmitt Tarence (1900)"); assert.equal(sp.cls, "probable"); assert.match(sp.why, /surname:phonetic\+given:fuzzy\+birth:equal/);
   assert.equal(res("Kathy Lynn Norwood Norwood (1960)").cls, "exact");
   const ini = res("E D Example", { birthYear: 1925 }); assert.equal(ids(ini), "I0010"); assert.match(ini.why, /given:initial/);
-  assert.equal(res("Ada Example (1990)").cls, "ambiguous", "a year conflict is never an exact match");
+  assert.equal(res("Ada Example (1960)").cls, "ambiguous", "a year conflict (2 to 15 years) is never an exact match");
+  assert.equal(res("Ada Example (1990)").cls, "none", "more than 15 years apart drops the candidate");
 });
 
 test("resolve: never on a surname alone, ids are direct, a year or placeholder is no name", () => {
@@ -88,7 +89,7 @@ test("diff: a child matching a tree child with no birth year adds a year; given-
   const t = tree(), ada = t.people.get("I0001");
   const items = diffRespondent({ child1Given: "Finn", child1Year: "1975", child2Given: "Gwen", child2Surname: "Other", child2Year: "1978", child3Given: "Hana", child3Year: "1982", marriage1Spouse: "Evan (Mercer) Example" }, ada, t);
   const kids = items.filter((x) => x.kind === "child").map((x) => x.status);
-  assert.deepEqual(kids, ["adds-birth-year", "same", "new"]);
+  assert.deepEqual(kids, ["adds-birth-year", "new", "new"], "given name + relation alone never matches a written surname that differs");
   assert.equal(items.find((x) => x.kind === "spouse").status, "same");
 });
 
@@ -103,17 +104,17 @@ const HEAD = "source_kind\tsource_ref\tperson_as_written\trelation_hint\tevent\t
 const tsv = (...r) => HEAD + r.map((x) => x.join("\t")).join("\n") + "\n";
 const F = (ref, who, ev, date) => ["obit", ref, who, "", ev, date, "", "", "", ""];
 
-test("facts: same death year is same; different days of one death year are conflict-source; a matched person is never new-person", async () => {
+test("facts: same death year is same, different days of it are same with day-differs; a matched person is never new-person", async () => {
   const f = tsv(F("r1", "Oliver Dunn (Doc)", "death", "12 May 1999"), F("r2", "DUNN, OLIVER", "death", "14 May 1999"), F("r3", "Evan Example", "death", "2004"),
     F("r4", "I0003", "death", "1990"), F("r5", "1978", "death", "1990"), F("r6", "Zed Sample", "death", "1990"), F("r7", "n/a", "death", "1990"));
   const { out, s3, logs } = await run(f, { compareLegacy: true });
   const by = out.facts.byStatus;
-  assert.equal(by["conflict-source"], 2); assert.equal(by.same, 1); assert.equal(by["adds-death-date"], 1, "the person matched by id adds a death year");
+  assert.equal(by["conflict-source"], 0); assert.equal(by.same, 3); assert.equal(by["adds-death-date"], 1, "the person matched by id adds a death year");
   assert.equal(by["new-person"], 1); assert.equal(by["no-match"], 2);
-  assert.equal(out.names.conflictSource, 2);
+  assert.equal(out.names.conflictSource, 0); assert.equal(out.rules.dayDiffers, 2);
   const review = s3.store.get("intake-test/out/review.csv");
   assert.match(review, /^row,source,kind,form_value,tree_value,candidate_id,confidence,status,why,covers,rowKey\r\n/);
-  assert.match(review, /fact:conflict-source[^\n]*I0004,conflict-source,,surname:/);
+  assert.match(review, /fact:same[^\n]*I0004,same,,surname:[^\n]*day-differs/);
   const tel = out.names;
   for (const k of ["distinctStrings", "classes", "patterns", "layers", "features", "residual", "nonName", "legacy"]) assert.ok(k in tel, k);
   assert.equal(tel.legacy.exactLost, 0);

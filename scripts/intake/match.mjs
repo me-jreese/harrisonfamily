@@ -1,7 +1,7 @@
 // Matching of a respondent (or a recovered fact) to a tree person, and the diff of a matched respondent against the tree. Outputs are labels, ids and
 // small structures; the "value" fields carry strings only into the out/ files for io, never into a response or a log.
 import { tokens, givenScore, surnameKeys, yearOf, norm, tokenEq } from "./names.mjs";
-import { parseName, resolveParse } from "./namelayer.mjs";
+import { parseName, resolveParse, givenKind, surnameKind } from "./namelayer.mjs";
 import { CHILD_SLOTS, MARRIAGE_SLOTS } from "./columns.mjs";
 
 const TIER = { full: { eq: 4, near: 3, unk: 3, diff: 2 }, first: { eq: 3, near: 2, unk: 2, diff: 1 } };
@@ -40,7 +40,8 @@ const fullName = (p) => `${p.given} ${p.surname}`.trim();
 const yearStr = (y) => (y == null ? "" : String(y));
 
 /** One diff item. status: same | new | conflict. */
-const item = (kind, formValue, treeValue, status) => ({ kind, formValue, treeValue, status });
+const item = (kind, formValue, treeValue, status, why = "") => ({ kind, formValue, treeValue, status, why });
+const isNoName = (R, raw) => (R ? R.nonName(raw) : parseName(raw).kind !== "ok");
 
 /** A written name against a pool of tree people (the relatives of the matched person `seed`): the best hit, or null. A given-only name leans on the relation. */
 function among(tree, written, pool, { kind, seed, hint = [] }) {
@@ -51,9 +52,10 @@ function among(tree, written, pool, { kind, seed, hint = [] }) {
   return r.candidates.length ? r.candidates[0].p : null;
 }
 
-function relativeItems(tree, kind, writtenName, writtenYear, candidates, seed) {
+function relativeItems(tree, kind, writtenName, writtenYear, candidates, seed, R) {
   const out = [];
-  const w = String(writtenName ?? "").trim();
+  let w = String(writtenName ?? "").trim();
+  if (w && isNoName(R, w)) w = ""; // a placeholder ("none", "n/a") is no name and produces no row
   const y = yearOf(writtenYear);
   if (!w && y == null) return out;
   const hit = w ? among(tree, w, candidates, { kind: "parent", seed }) : null;
@@ -66,26 +68,57 @@ function relativeItems(tree, kind, writtenName, writtenYear, candidates, seed) {
   return out;
 }
 
+
+/** One form spouse string, on its own against the whole tree: given name + (the respondent's surname, a married name, OR the tree spouse's own surname) + a spouse link to the respondent.
+ *  same (a partner of the respondent; why `alias:married-name` when only the respondent's surname was written), conflict (a genuinely different spouse is recorded in this marriage slot),
+ *  new (the tree holds no such spouse). The respondent's existing tree spouse is never assumed to be the written one. */
+function spouseItem(tree, written, p, slot) {
+  const parsed = parseName(written);
+  const shown = fullName;
+  if (parsed.kind !== "ok" || !parsed.parse) return item("spouse", written, p.partners.map(shown).join("; "), "new");
+  const parse = parsed.parse;
+  const own = new Set(p.sKeys);
+  const written_ = [...parse.surn, ...parse.flex].flat().concat(parse.alias);
+  let best = null;
+  for (const q of p.partners) {
+    const gk = givenKind(parse.first[0] || [], parse.nick, q, 4);
+    if (!gk) continue;
+    let sk = null;
+    for (const t of written_) { const k = surnameKind(t, q, 4); if (k && (!sk || k === "exact")) sk = k; }
+    const married = !sk && written_.some((t) => own.has(t));
+    const noSurname = written_.length === 0;
+    if (!sk && !married && !noSurname) continue;
+    const rank = (gk === "exact" ? 4 : gk === "nickname" ? 3 : gk === "initial" ? 2 : 1) * 10 + (sk === "exact" ? 3 : sk ? 2 : married ? 1 : 0);
+    if (!best || rank > best.rank) best = { q, rank, married };
+  }
+  if (best) return item("spouse", written, shown(best.q), "same", best.married ? "alias:married-name" : "");
+  // not one of this respondent's partners: the same string against the whole tree, to say whether the spouse is in the tree at all
+  const wide = resolveParse(tree, parse, { level: 4 });
+  const recorded = p.partners[slot];
+  if (recorded) return item("spouse", written, shown(recorded), "conflict", wide.candidates.length ? "spouse:in-tree-unlinked" : "");
+  return item("spouse", written, "", "new", wide.candidates.length ? "spouse:in-tree-unlinked" : "");
+}
+
 /** The diff of a form record (mapRow output) against the tree person `p`. Statuses: same | new | conflict | adds-birth-year. */
-export function diffRespondent(rec, p, tree) {
+export function diffRespondent(rec, p, tree, R = null) {
   const items = [];
   const by = yearOf(rec.birthYear);
   if (by != null) items.push(item("birth_year", String(by), yearStr(p.birthYear), p.birthYear == null ? "new" : p.birthYear === by ? "same" : "conflict"));
   const father = p.parents.filter((x) => x.sex === "m"), mother = p.parents.filter((x) => x.sex === "f");
   const unk = p.parents.filter((x) => x.sex !== "m" && x.sex !== "f");
-  items.push(...relativeItems(tree, "father", rec.fatherName, rec.fatherYear, father.length ? father : unk, p));
-  items.push(...relativeItems(tree, "mother", rec.motherMaiden, rec.motherYear, mother.length ? mother : unk, p));
-  for (const n of MARRIAGE_SLOTS) {
-    const w = rec[`marriage${n}Spouse`];
-    if (!w) continue;
-    const hit = among(tree, w, p.partners, { kind: "spouse", seed: p });
-    items.push(hit ? item("spouse", w, fullName(hit), "same") : item("spouse", w, p.partners.map(fullName).join("; "), "new"));
-  }
+  items.push(...relativeItems(tree, "father", rec.fatherName, rec.fatherYear, father.length ? father : unk, p, R));
+  items.push(...relativeItems(tree, "mother", rec.motherMaiden, rec.motherYear, mother.length ? mother : unk, p, R));
+  MARRIAGE_SLOTS.forEach((n, slot) => {
+    const w = String(rec[`marriage${n}Spouse`] ?? "").trim();
+    if (!w || isNoName(R, w)) return;
+    items.push(spouseItem(tree, w, p, slot));
+  });
   const inherit = [p.surname, ...p.partners.map((s) => s.surname)].filter(Boolean);
   for (const n of CHILD_SLOTS) {
-    const g = rec[`child${n}Given`];
-    if (!g) continue;
-    const sn = rec[`child${n}Surname`];
+    const g = String(rec[`child${n}Given`] ?? "").trim();
+    if (!g || isNoName(R, g)) continue;
+    let sn = String(rec[`child${n}Surname`] ?? "").trim();
+    if (sn && isNoName(R, sn)) sn = "";
     const y = yearOf(rec[`child${n}Year`]);
     const written = sn ? `${g} ${sn}` : g;
     const shown = `${written}${y != null ? ` (${y})` : ""}`;

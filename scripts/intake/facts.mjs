@@ -33,6 +33,8 @@ function statusFor(p, ev, date, hasYear) {
   if (py == null) return { status: ev === "death" ? "adds-death-date" : "other-event", treeValue: "" };
   const weak = isWeak(date), tol = date.derived ? 2 : 1;
   if (y === py) return { status: "same", treeValue: String(py) };
+  // exactly one year apart on a firm date is date:near, treated as same (a burial in the next January, a stone cut a year off); two to fifteen stays a conflict
+  if (!weak && Math.abs(y - py) === 1) return { status: "same", treeValue: String(py), near: true };
   return { status: weak ? (Math.abs(y - py) <= tol ? "same" : "other-event") : "conflict", treeValue: String(py) };
 }
 
@@ -42,25 +44,26 @@ export function parseFactDate(f) {
   const isBirth = /\b(birth|born|baptism|christening)\b/.test(ev) && !/death/.test(ev);
   const isDeath = /death|died|burial|buried/.test(ev);
   const event = isBirth ? "birth" : isDeath ? "death" : "other";
-  return { event, date: parseDate(f.date_text, { person: f.person_as_written, noteYear: yearOf(f.note), event }) };
+  return { event, burial: isDeath && /burial|buried/.test(ev) && !/death|died/.test(ev), date: parseDate(f.date_text, { person: f.person_as_written, noteYear: yearOf(f.note), event }) };
 }
 
 /** Classifies one fact row through the name layer. `resolve` is the resolver's function, `ctx` the source group's relation context ({rel, key}) or null.
  *  opts: { noDate: skip the date evidence, override: { id } | { none: true } sets the person (a resolution from io) }.
  *  Returns { status, candidates:[person], cands, treeValue, why, cls, date, ev }. A person matched by id never becomes new-person; a bare year, a placeholder or a lone token is no-match. */
 export function classifyFact(tree, f, resolve, ctx = null, legacy = true, opts = {}) {
-  const { event, date } = parseFactDate(f);
+  const { event, date, burial } = parseFactDate(f);
   const isBirth = event === "birth";
   const hasYear = date.year != null || !!date.alts;
   const anyYear = date.year ?? date.alts?.[1] ?? date.aliveYear ?? date.censusYear ?? yearOf(f.date_text);
   const w = splitFullName(f.person_as_written);
   const dateEv = opts.noDate ? null : { event, date };
-  const common = { date, ev: event, hasYearEvidence: hasYearEvidence(date) };
+  const common = { date, ev: event, burial, hasYearEvidence: hasYearEvidence(date) };
   if (opts.override) {
     const o = opts.override;
     if (o.none || !tree.people.get(o.id)) return { ...common, why: "resolution", cls: "resolved", key: "resolution", status: "new-person", candidates: [], cands: [], treeValue: "" };
     const p = tree.people.get(o.id);
-    return { ...common, why: "resolution", cls: "resolved", key: "resolution", ...statusFor(p, event, date, hasYear), candidates: [p], cands: [{ p, why: ["resolution"] }] };
+    const st = statusFor(p, event, date, hasYear);
+    return { ...common, why: st.near ? "resolution+date:near" : "resolution", cls: "resolved", key: "resolution", ...st, candidates: [p], cands: [{ p, why: ["resolution"] }] };
   }
   const r = resolve(f.person_as_written, {
     ctx: ctx && ctx.rel.length ? ctx : null, dateEv, quiet: !!opts.noDate,
@@ -71,7 +74,8 @@ export function classifyFact(tree, f, resolve, ctx = null, legacy = true, opts =
   if (r.cls === "none") return { ...base, status: anyYear != null && r.kind === "ok" ? "new-person" : "no-match", candidates: [], treeValue: "" };
   if (r.cls === "ambiguous") return { ...base, status: "ambiguous", candidates: r.candidates.map((c) => c.p), treeValue: "" };
   const p = r.candidates[0].p;
-  return { ...base, ...statusFor(p, event, date, hasYear), candidates: [p] };
+  const st = statusFor(p, event, date, hasYear);
+  return { ...base, ...st, ...(st.near && !String(base.why).includes("date:near") ? { why: [base.why, "date:near"].filter(Boolean).join("+") } : {}), candidates: [p] };
 }
 
 /** True when a date text names a day (not only a year). */
