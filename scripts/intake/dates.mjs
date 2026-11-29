@@ -159,6 +159,9 @@ export function pickYear(d, near) {
 }
 /** A stable signature of the date facts of a parse, for caching and for "same date from several sources". */
 export const dateSig = (d) => [d.year, d.alts?.join("/"), d.month, d.day, d.precision, d.derived ? "d" : "", d.approx ? "a" : "", d.aliveYear, d.impliedBirth].map((x) => x ?? "").join("|");
+/** The date part of a resolutions rowKey: `<year>/<month>/<day>` with empty parts left empty ('1899/2/16', '1937//', '//'). A year with several century
+ *  alternatives (a 2-digit year) is written `a~b~c`. No precision, no separators other than `/` and `~`. */
+export const dateKey = (d) => `${d?.year ?? (d?.alts ? d.alts.join("~") : "")}/${d?.month ?? ""}/${d?.day ?? ""}`;
 /** True when the parse holds any year evidence. */
 export const hasYearEvidence = (d) => d.year != null || !!d.alts || d.aliveYear != null || d.impliedBirth != null;
 

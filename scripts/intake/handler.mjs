@@ -7,8 +7,9 @@ import { toCsv } from "./csv.mjs";
 import { FIELD_NAMES, mapRow, headerLooksRight } from "./columns.mjs";
 import { buildTree, parseAllowlist } from "./tree.mjs";
 import { diffRespondent } from "./match.mjs";
-import { parseFacts, classifyFact, FACT_STATUSES } from "./facts.mjs";
-import { dateSig, hasYearEvidence, SHAPES } from "./dates.mjs";
+import { parseFacts, classifyFact, parseFactDate, FACT_STATUSES } from "./facts.mjs";
+import { dateSig, dateKey, hasYearEvidence, SHAPES } from "./dates.mjs";
+import { headstoneDecisions } from "./headstone.mjs";
 import { makeResolver } from "./resolver.mjs";
 import { ID_RE } from "./namelayer.mjs";
 import { norm, yearOf } from "./names.mjs";
@@ -57,8 +58,8 @@ async function runMatch({ s3, env, event }) {
   const allow = parseAllowlist(JSON.parse(allowRaw));
 
   const match = [["row", "grampsId", "confidence", "candidates"]];
-  const review = [["row", "source", "kind", "form_value", "tree_value", "candidate_id", "confidence", "status", "why", "covers"]];
-  const ambiguous = [["row", "source_group", "string", "event", "parsed_date", "candidate_ids", "candidate_names", "candidate_years", "candidate_evidence", "covers"]];
+  const review = [["row", "source", "kind", "form_value", "tree_value", "candidate_id", "confidence", "status", "why", "covers", "rowKey"]];
+  const ambiguous = [["row", "source_group", "string", "event", "parsed_date", "candidate_ids", "candidate_names", "candidate_years", "candidate_evidence", "covers", "rowKey"]];
   const invitees = [["email", "grampsId", "display_name", "on_allowlist", "living"]];
   const gap = [["source", "relation", "as_written", "related_id", "reason"]];
   const additions = {};
@@ -67,9 +68,11 @@ async function runMatch({ s3, env, event }) {
   const em = { total: 0, matched: 0, alreadyOnAllowlist: 0, new: 0, allowlistMismatch: 0 };
   const seenEmail = new Set();
   let rv = 0;
-  const addReview = (source, kind, fv, tv, cand, conf, why = "", covers = 1) => review.push([++rv, source, kind, fv, tv, cand, conf, "", why, covers]);
+  const addReview = (source, kind, fv, tv, cand, conf, why = "", covers = 1, decision = "", rowKey = "") => review.push([++rv, source, kind, fv, tv, cand, conf, decision, why, covers, rowKey]);
   const R = makeResolver(tree, { compareLegacy: event.compareLegacy === true });
-  // resolutions from io: rowKey (source group | normalized string | event) -> a Gramps id or "none" (a new person). Counts only in the response.
+  // resolutions from io: rowKey -> a Gramps id or "none" (a new person). Counts only in the response.
+  // rowKey, four parts: source group | normalized string | normalized event | parsed date (dateKey: year/month/day, empty parts empty, e.g. 1899/2/16, 1937//, //), all lower case.
+  // The legacy three-part key (the first three parts) matches every row of that group, string and event; when both match a row, the four-part key wins.
   const RES = new Map(), usedRes = new Set();
   let resolutionsUnknownId = 0, resolutionsRows = 0;
   if (event.resolutionsKey !== undefined && event.resolutionsKey !== null) {
@@ -84,15 +87,17 @@ async function runMatch({ s3, env, event }) {
       else resolutionsUnknownId++;
     }
   }
-  const addAmbiguous = (group, str, ev, dcell, cands, covers = 1) => ambiguous.push([ambiguous.length, group, str, ev, dcell, cands.map((c) => c.p.id).join(";"), cands.map((c) => c.p.display).join(";"), cands.map((c) => yrs(c.p)).join(";"), cands.map((c) => c.why.join("+")).join(";"), covers]);
+  const addAmbiguous = (group, str, ev, dcell, cands, covers = 1, rowKey = "") => ambiguous.push([ambiguous.length, group, str, ev, dcell, cands.map((c) => c.p.id).join(";"), cands.map((c) => c.p.display).join(";"), cands.map((c) => yrs(c.p)).join(";"), cands.map((c) => c.why.join("+")).join(";"), covers, rowKey]);
 
   for (const { n, rec } of rows) {
     const by = Number(/\d{4}/.exec(rec.birthYear)?.[0]) || null;
     const direct = [rec.given, rec.maiden].map((x) => x.trim()).find((x) => ID_RE.test(x));
     const written = `${rec.given} ${rec.maiden}`.trim();
-    const rk = `form|${norm(written)}|respondent`, ov = RES.get(rk);
+    const rk3 = `form|${norm(written)}|respondent`, rk = `${rk3}|${by ?? ""}//`, o4 = RES.get(rk), o3 = RES.get(rk3), ov = o4 || o3;
+    if (o4) usedRes.add(rk);
+    if (o3) usedRes.add(rk3);
     let r;
-    if (ov) { usedRes.add(rk); resolutionsRows++; const op = ov.id ? tree.people.get(ov.id) : null; r = { cls: op ? "exact" : "none", candidates: op ? [{ p: op, why: ["resolution"], score: 99, cls: "exact" }] : [], why: "resolution" }; }
+    if (ov) { resolutionsRows++; const op = ov.id ? tree.people.get(ov.id) : null; r = { cls: op ? "exact" : "none", candidates: op ? [{ p: op, why: ["resolution"], score: 99, cls: "exact" }] : [], why: "resolution" }; }
     else r = R.resolve(direct || written, { birthYear: by, legacy: { given: rec.given, surnames: [rec.maiden], birthYear: by } });
     const mm = { confidence: r.cls, candidates: r.candidates.map((c) => c.p) };
     m[mm.confidence]++;
@@ -101,13 +106,13 @@ async function runMatch({ s3, env, event }) {
     const matched = mm.confidence === "exact" || mm.confidence === "probable";
     const p = matched ? mm.candidates[0] : null;
     if (mm.confidence === "probable") {
-      for (const c of mm.candidates) addReview(`form:${n}`, "match", written, c.display, c.id, mm.confidence, r.candidates.find((x) => x.p === c)?.why.join("+") || "");
-    } else if (mm.confidence === "ambiguous") addAmbiguous("form", written, "respondent", by != null ? `${by}///year` : "", r.candidates);
+      for (const c of mm.candidates) addReview(`form:${n}`, "match", written, c.display, c.id, mm.confidence, r.candidates.find((x) => x.p === c)?.why.join("+") || "", 1, "", rk);
+    } else if (mm.confidence === "ambiguous") addAmbiguous("form", written, "respondent", by != null ? `${by}///year` : "", r.candidates, 1, rk);
     if (mm.confidence === "none" || mm.confidence === "ambiguous") gap.push([`form:${n}`, "respondent", `${rec.given} ${rec.maiden}`.trim(), "", mm.confidence]);
     if (p) {
       for (const it of diffRespondent(rec, p, tree)) {
         d[it.status]++;
-        if (it.status !== "same") addReview(`form:${n}`, it.kind, it.formValue, it.treeValue, p.id, mm.confidence, r.why);
+        if (it.status !== "same") addReview(`form:${n}`, it.kind, it.formValue, it.treeValue, p.id, mm.confidence, r.why, 1, "", rk);
         if (it.status === "new" && ["father_name", "mother_name", "spouse", "child"].includes(it.kind)) gap.push([`form:${n}`, it.kind.replace("_name", ""), it.formValue, p.id, "not under this person in the tree"]);
       }
     }
@@ -129,9 +134,10 @@ async function runMatch({ s3, env, event }) {
   const frows = [];
   for (const fk of factsKeys) parseFacts(await s3.getText(intake, fk)).forEach((f, i) => {
     const sg = `${fk.split("/").pop()}:${norm(f.source_ref)}`;
-    frows.push({ f, fk, i, sg, group: f.source_ref ? `${fk}|${norm(f.source_ref)}` : "", rowKey: `${sg}|${norm(f.person_as_written)}|${norm(f.event)}`.toLowerCase() });
+    const rowKey = `${sg}|${norm(f.person_as_written)}|${norm(f.event)}`.toLowerCase();
+    frows.push({ f, fk, i, sg, group: f.source_ref ? `${fk}|${norm(f.source_ref)}` : "", rowKey, rowKey4: `${rowKey}|${dateKey(parseFactDate(f).date)}` });
   });
-  const override = (x) => { const o = RES.get(x.rowKey); if (o) { usedRes.add(x.rowKey); resolutionsRows++; } return o ? { override: o } : {}; };
+  const override = (x) => { const o4 = RES.get(x.rowKey4), o3 = RES.get(x.rowKey), o = o4 || o3; if (o4) usedRes.add(x.rowKey4); if (o3) usedRes.add(x.rowKey); if (o) resolutionsRows++; return o ? { override: o } : {}; };
   // pass 1 without context; the people matched exactly in a source group then seed relation context for the group's other rows (layer E)
   const results = frows.map((x) => classifyFact(tree, x.f, R.resolve, null, true, override(x)));
   const ctxOf = new Array(frows.length).fill(null);
@@ -159,6 +165,11 @@ async function runMatch({ s3, env, event }) {
   });
   let conflictSource = 0;
   for (const js of byDeath.values()) if (new Set(js.map((j) => `${results[j].date.month}-${results[j].date.day}`)).size > 1) for (const j of js) { results[j].status = "conflict-source"; conflictSource++; }
+  // review decisions: a row resolved through io's resolutions is pre-accepted; a headstone scrape then supersedes (accept) or is superseded (reject), see headstone.mjs.
+  const decide = frows.map((x, j) => (results[j].cls === "resolved" ? { status: "accept", why: ["resolution:accepted"] } : { status: "", why: [] }));
+  const hs = event.headstonePrecedence === false ? { decisions: [], supersedes: 0, superseded: 0, supersedesTree: 0 } : headstoneDecisions(tree, frows, results);
+  hs.decisions.forEach((h, j) => { if (h) decide[j] = { status: h.status, why: [...decide[j].why.filter((w) => h.status === "accept" || w !== "resolution:accepted"), ...h.why] }; });
+  const resolutionsAccepted = frows.filter((x, j) => results[j].cls === "resolved" && decide[j].status === "accept").length;
   // date telemetry: shape labels and counts only
   const shapes = Object.fromEntries(SHAPES.map((l) => [l, { strings: 0, rowsGainedYear: 0, ambiguousResolved: 0 }]));
   const seenDate = new Set();
@@ -176,15 +187,16 @@ async function runMatch({ s3, env, event }) {
       if (base.status === "ambiguous") { sh.ambiguousResolved++; resolvedByDate++; }
     }
     const src = `facts:${x.fk.split("/").pop()}:${x.i + 1}`;
-    const dedupe = `${norm(f.person_as_written)}|${c.ev}|${dateSig(d)}|${c.status}|${c.candidates.map((p) => p.id).join(";")}`;
-    if (c.status === "ambiguous" || c.status !== "same") {
+    const dc = decide[j];
+    const dedupe = `${norm(f.person_as_written)}|${c.ev}|${dateSig(d)}|${c.status}|${c.candidates.map((p) => p.id).join(";")}|${dc.status}|${dc.why.join("+")}`;
+    if (c.status === "ambiguous" || c.status !== "same" || dc.status) {
       const at = seenReview.get(dedupe);
-      if (at !== undefined) { at.row[9]++; return; }
+      if (at !== undefined) { at.row[9]++; if (!at.row[10].split(";").includes(x.rowKey4)) at.row[10] += ";" + x.rowKey4; return; }
       if (c.status === "ambiguous") {
-        addAmbiguous(x.sg, f.person_as_written, f.event, dateCell(d), c.cands);
+        addAmbiguous(x.sg, f.person_as_written, f.event, dateCell(d), c.cands, 1, x.rowKey4);
         seenReview.set(dedupe, { row: ambiguous[ambiguous.length - 1] });
       } else {
-        addReview(src, `fact:${c.status}`, `${f.person_as_written} | ${f.event} | ${f.date_text}`.trim(), c.treeValue || c.candidates.map((p) => p.display).join("; "), c.candidates.map((p) => p.id).join(";"), c.status, c.why);
+        addReview(src, `fact:${c.status}`, `${f.person_as_written} | ${f.event} | ${f.date_text}`.trim(), c.treeValue || c.candidates.map((p) => p.display).join("; "), c.candidates.map((p) => p.id).join(";"), c.status, [c.why, ...dc.why].filter(Boolean).join("+"), 1, dc.status, x.rowKey4);
         seenReview.set(dedupe, { row: review[review.length - 1] });
       }
     }
@@ -200,7 +212,7 @@ async function runMatch({ s3, env, event }) {
     s3.putText(intake, OUT + "gap.csv", toCsv(gap), "text/csv"),
     s3.putText(intake, OUT + "allowlist-additions.json", JSON.stringify(additions, null, 2), "application/json"),
   ]);
-  return { rows: rows.length, treePeople: tree.size, allowlistMissing, matched: m, diff: d, emails: em, facts: { rows: factRows, byStatus: facts }, reviewRows: rv, ambiguousRows: ambiguous.length - 1, ...(RES.size || event.resolutionsKey ? { resolutionsApplied: usedRes.size, resolutionsUnknownKey: RES.size - usedRes.size, resolutionsUnknownId, resolutionsRows } : {}), dates: { strings: seenDate.size, gainedYear: gained, ambiguousResolved: resolvedByDate, byShape: Object.fromEntries(Object.entries(shapes).filter(([, v]) => v.strings || v.rowsGainedYear || v.ambiguousResolved)) }, gapRows: gap.length - 1, names: { ...R.telemetry(), contextRows: ctxRows, conflictSource } };
+  return { rows: rows.length, treePeople: tree.size, allowlistMissing, matched: m, diff: d, emails: em, facts: { rows: factRows, byStatus: facts }, headstoneSupersedes: hs.supersedes, headstoneSuperseded: hs.superseded, headstoneSupersedesTree: hs.supersedesTree, reviewRows: rv, ambiguousRows: ambiguous.length - 1, ...(RES.size || event.resolutionsKey ? { resolutionsApplied: usedRes.size, resolutionsAccepted, resolutionsUnknownKey: RES.size - usedRes.size, resolutionsUnknownId, resolutionsRows } : {}), dates: { strings: seenDate.size, gainedYear: gained, ambiguousResolved: resolvedByDate, byShape: Object.fromEntries(Object.entries(shapes).filter(([, v]) => v.strings || v.rowsGainedYear || v.ambiguousResolved)) }, gapRows: gap.length - 1, names: { ...R.telemetry(), contextRows: ctxRows, conflictSource } };
 }
 
 async function runDecisions({ s3, env, event }) {
