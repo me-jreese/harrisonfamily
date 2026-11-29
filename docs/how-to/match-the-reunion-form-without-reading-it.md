@@ -45,7 +45,7 @@ No agent ever reads the raw strings of the form responses or any full file of pe
    {"action": "decisions", "reviewKey": "in/review-marked.csv"}
    ```
 
-   Without `acceptedRows`, the rows whose `status` is `accept` are taken. The function writes `out/accepted.csv` and answers with the number of review rows, the number accepted and the number of unknown row numbers. The later fact-entry step reads `out/accepted.csv` on AWS too.
+   Without `acceptedRows`, the rows whose `status` is `accept` are taken. The function writes `out/accepted.csv` and answers with the number of review rows, the number accepted and the number of unknown row numbers. The later fact-entry step reads `out/accepted.csv` on AWS too. To see what that step would do before anything is submitted, run [`plan`](#plan-what-the-accepted-rows-would-change).
 7. Invoke with `aws lambda invoke --function-name hfy-intake --cli-binary-format raw-in-base64-out --payload '<json>' /dev/stdout`. The output is the counts above.
 
 ## How names are matched
@@ -119,10 +119,36 @@ The `dates` telemetry holds `strings` (distinct date texts), `gainedYear` (rows 
 
 The response carries `rules`: `yearGapDropped` (distinct strings that lost a candidate to the 15-year gap), `dateNear` (fact rows one year off the tree, counted as `same`), `dayDiffers`, `burialConsistent`, `spouseMarriedName` and `spouseInTreeUnlinked`. With `compareLegacy`, `rulesDemoted` (also in `names.legacy`) counts strings the earlier rules matched exact or probable and the initial, surname-evidence and year-gap rules now refuse or change; those are deliberate, so they are not counted in `exactLost`, which stays 0 on synthetic data. Rows with `date:near` or `day-differs` appear in `review.csv` as `fact:same` with the label in `why` and a blank status.
 
+## Plan what the accepted rows would change
+
+`plan` turns the accepted rows into a list of the changes a later submit step would make, and counts them against the API caps. It changes nothing: it writes no tree record, no app-table item and no allowlist, and its one output is `out/apply-plan.csv` in the intake bucket. Every row of that file has `state` `planned`; none is submitted.
+
+```json
+{"action": "plan", "reviewKey": "out/review.csv"}
+```
+
+It reads the rows of `reviewKey` (default `out/review.csv`) whose `status` is `accept`, through the same reader as `decisions`, and `out/invitees.csv` (override with `inviteesKey`; a missing file is counted as `allowlist.inviteesMissing`, not an error). Run it after the decisions are filled in.
+
+| Class | Meaning | Rows it takes |
+| --- | --- | --- |
+| `noop` | Nothing to change. | `same`, a respondent match, a married-name spouse, a burial 0 to 14 days after a recorded death (`burial:after-death`), and a weak date beside an existing year. |
+| `proposal-event` | A person in the tree and a fact to add: a Birth (year only, a day is dropped: `dob_not_allowed`), Death, Burial or Marriage event with its source. | `adds-death-date`, `conflict-source`, a birth year the tree lacks, a Marriage, a birth from a recovered fact where the tree has none. A Marriage belongs to a Family, so its row carries the flag `family-event`. |
+| `proposal-correction` | The tree holds another value. | `conflict` rows, a form birth year that differs, and a headstone row that supersedes the tree (`headstone:supersedes-tree`). The row carries the tree's year in `existing_value`, and the submit step needs the existing Event's handle. |
+| `new-relative` | A parent, spouse or child of a known anchor who is not in the tree, creatable by `POST /api/relationships` (a stub person). | A form `father_name`, `mother_name`, `spouse` or `child` row with an empty `tree_value`. The columns hold the anchor id, relation, given name, surname and (for a child) birth year. A parent's year is not in the review file (flag `birth-year-not-in-review`). |
+| `new-person-gramps` | A recovered-record person with no tree match and no anchor. A generic Person create is refused for members and admins, so it needs Gramps desktop or the relationship wizard. | `fact:new-person`, grouped by source file. |
+| `manual-gramps` | Everything the plan cannot classify, with a fixed `reason` label. | The manual rows (`merge-duplicate-person`, `add-alias`, `new-spouse`, `drop-placeholder`, any other kind as `manual:other`), `allowlist-conflict`, `no-match`, a relative's year (the relative's id is not in the row), a form child already in the tree (its id is not in the row), a spouse in the tree but unlinked, a different spouse or parent in the same slot, a burial that differs from the death year, a headstone-superseded row that was accepted anyway (`headstone-superseded-accepted`), an event type the plan does not cover (residence, baptism and the like), and a date that is missing or has several century readings. |
+| `allowlist-add` | A respondent of `invitees.csv` who is matched and not on the allowlist. Listed with the email in `apply-plan.csv`; never published ([Add or remove a family member's access](manage-family-access.md)). | A matched respondent whose match review row is accepted or needed no review. A probable match with no decision yet is class `allowlist-hold`, reason `match-undecided`. |
+
+`apply-plan.csv` columns: `plan_row`, `review_row`, `class`, `kind`, `person_id`, `relation`, `event_type`, `date_text` (normalized: `YYYY`, `YYYY-MM` or `YYYY-MM-DD`), `precision` (`day`, `month`, `year`, `about`, `before`, `after`), `source_key`, `citation_page`, `given`, `surname`, `birth_year`, `email`, `existing_value`, `reason`, `flags` (joined by `+`) and `state`. `source_key` is the source group (file name, colon, normalized `source_ref`), or `form`; the submit step creates each Source once per source key and cites it by handle, with `citation_page` as the Citation's page text. Rows that give the same person, event type, date and precision are one planned Event with several citations. `competing` in `flags` means one person has several different dates for one event type among the accepted rows: decide before submitting.
+
+The response is counts only: `reviewRows`, `accepted`, `byClass`, `byClassKind` (class, then review kind; a manual kind outside the four known ones counts as `other`), `newPersonBySourceFile` (rows and distinct source groups per file), `personsAffected` (distinct tree people in proposal and new-relative rows), `sources` (Sources that would be created), `proposalRows`, `proposalEvents` (planned Events), `competingEvents`, `newRelatives`, `relationshipRequests`, `caps`, `submissions` (`sources`, `events`, `relationships`, `total`), `over24hCap`, `daysAtCap`, `overSubmissionCaps`, `allowlist` (`listed`, `held`, `inviteesMissing`) and `planRows`.
+
+How the caps are counted (documented in [Editing API changes](../reference/api.md#editing-api-changes) and the relationship routes: 50 proposals per principal per 24 hours, and per submission 50 ops and 10 new objects). Each submission is one proposal. The model is conservative: an Event is 2 ops (create, add to the person's or family's `event_ref_list`) and 1 new object, plus 1 op and 1 new object per distinct Citation; a Source is 1 op and 1 new object, created in its own submissions first (10 per submission) so later submissions cite its handle. Events are packed in order until a cap is reached. Children go through `POST /api/relationships`: at most 10 per request, and each dated child is 2 new objects (Person and Birth) beside the new Family, so a request holds at most 4 dated children; a `parents` request and a `spouse` request are one each. `over24hCap` is the number of submissions beyond 50 in one day, and `daysAtCap` is the days the whole list takes at 50 a day. A direct `life_dates` suggestion has its own bucket of 300 per member per 24 hours and may serve the Death and Birth rows better than `POST /api/changes`; the plan does not assume it.
+
 ## What this does not do
 
 - It does not publish the allowlist. `allowlist-additions.json` is an artifact; publishing the allowlist needs io's own go-ahead ([Add or remove a family member's access](manage-family-access.md)).
-- It does not enter facts into the tree, and it never writes a death.
+- It does not enter facts into the tree, and it never writes a death. `plan` only proposes: it submits nothing and publishes nothing.
 - It does not run any ETL or `sync-admin` operation.
 
 ## If something looks wrong
