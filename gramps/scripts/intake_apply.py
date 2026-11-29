@@ -46,6 +46,7 @@ EVENT_TYPES = {"residence": "Residence", "census": "Census", "baptism": "Baptism
                "military": "Military Service", "military service": "Military Service", "occupation": "Occupation", "burial": "Burial",
                "cremation": "Cremation", "probate": "Probate", "obituary": "Obituary", "funeral": "Funeral", "other": "Other"}
 CUSTOM_EVENT_TYPES = ("Obituary", "Funeral", "Other")
+PLACEHOLDER_ATTR, PLACEHOLDER_VALUE = "hfy-placeholder", "unknown-parent"
 REMINDER_MERGE = "reminder: the sync add-on holds person merges until merges are enabled on the website (an admin switch that needs io's go-ahead)"
 CREATE_LABELS = (("persons", "persons"), ("events", "events"), ("citations", "citations"), ("sources", "sources"),
                  ("families", "families"), ("tags", "tags"), ("notes", "notes"), ("alt_names", "alternate names"))
@@ -866,6 +867,7 @@ class Engine(object):
             return "already"
         by = int(row["birth_year"]) if re.fullmatch(r"\d{4}", row.get("birth_year", "")) else 0
         hint = {"anchor": anchor, "rel": rel, "birth": by}
+        unknown_parent = False
         fams = [f for f in (self.s.get("family", h) for h in anchor.get_family_handle_list()) if f is not None]
         if rel == "child":
             kids = set(cr.ref for f in fams for cr in f.get_child_ref_list())
@@ -882,8 +884,9 @@ class Engine(object):
                 self.set_birth_year(cand, by, make_key("event", "birth", key), row)
                 return "applied"
             fam, st = self.choose_family(anchor, row, child_year=by)
-            if st == "ambiguous":
-                return skip("ambiguous-family")
+            unknown_parent = st == "ambiguous"
+            if unknown_parent:
+                fam = None
         else:
             partners = set(h for f in fams for h in (f.get_father_handle(), f.get_mother_handle()) if h and h != anchor.get_handle())
             status, cand = self.resolve(given, surname, dict(hint, rel=None), only=partners)
@@ -921,7 +924,9 @@ class Engine(object):
             if by:
                 ev = self.add_event(person, "person", self.etype("Birth"), self.make_date(DateSpec(by)), make_key("event", "birth", key), self.g.EventRoleType.PRIMARY)
                 self.s.commit("event", ev)
-        if rel == "child":
+        if rel == "child" and unknown_parent:
+            fam = self.unknown_parent_family(anchor, person, key)
+        elif rel == "child":
             if fam is None:
                 male = anchor.get_gender() != anchor.FEMALE
                 fam = self.new_family(anchor if male else None, None if male else anchor)
@@ -933,6 +938,45 @@ class Engine(object):
         self._touch("family", fam)
         self._touch("person", anchor)
         return "applied"
+
+    def unknown_parent_family(self, anchor, child, key):
+        """The other parent of a child of an anchor with several families cannot be told: a NEW family with the anchor as the known
+        parent and a NEW placeholder person (Unknown Unknown, marked hfy-placeholder = unknown-parent) as the other partner. The child's
+        relation to the placeholder is Unknown. Never one placeholder for two families; both carry the intake key."""
+        placeholder = self.g.Person()
+        name = self.g.Name()
+        name.set_first_name("Unknown")
+        sn = self.g.Surname()
+        sn.set_surname("Unknown")
+        name.add_surname(sn)
+        placeholder.set_primary_name(name)
+        placeholder.set_gender(placeholder.UNKNOWN)
+        a = self.g.Attribute()
+        a.set_type(self.g.AttributeType((self.g.AttributeType.CUSTOM, PLACEHOLDER_ATTR)))
+        a.set_value(PLACEHOLDER_VALUE)
+        placeholder.add_attribute(a)
+        self._new("person", placeholder, make_key("placeholder", key))
+        self.stats["persons"] += 1
+        note = self.g.Note()
+        note.set("placeholder for an unknown parent")
+        note.set_type(self.g.NoteType(self.g.NoteType.PERSON))
+        self._new("note", note)
+        placeholder.add_note(note.get_handle())
+        self.stats["notes"] += 1
+        self.s.commit("person", placeholder)
+        male = anchor.get_gender() != anchor.FEMALE
+        fam = self.new_family(anchor if male else placeholder, placeholder if male else anchor)
+        self._mark("family", fam, make_key("family", "unknown-parent", key))
+        ref = self.g.ChildRef()
+        ref.set_reference_handle(child.get_handle())
+        known, unknown = (ref.set_father_relation, ref.set_mother_relation) if male else (ref.set_mother_relation, ref.set_father_relation)
+        known(self.g.ChildRefType(self.g.ChildRefType.BIRTH))
+        unknown(self.g.ChildRefType(self.g.ChildRefType.UNKNOWN))
+        fam.add_child_ref(ref)
+        child.add_parent_family_handle(fam.get_handle())
+        self._touch("person", placeholder)
+        self.stats["unknown_parent_families"] += 1
+        return fam
 
     def do_alias(self, row, skip):
         """manual:add-alias: an alternate name of type Married Name. The plan writes the alias in surname (a lone word in given)."""
@@ -1174,6 +1218,7 @@ def report(out, mode_apply, rows_n, res, engine):
     out("birth dates cut to the year: %d" % engine.stats["birth_year_only"])
     out("new people whose name is in the tree but no same-name person fits (created, never merged): %d" % engine.stats["new_name_in_tree"])
     out("applied to existing same-name person: %d" % engine.stats["existing_same_name"])
+    out("families created with an unknown parent: %d" % engine.stats["unknown_parent_families"])
     out("rows applied: %d" % res["row:applied"])
     out("rows already applied: %d" % res["row:already"])
     for k, label in SKIP_LABELS:

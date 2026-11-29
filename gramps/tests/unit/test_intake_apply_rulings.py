@@ -44,7 +44,7 @@ class RulingsRunUnderBundledGramps(unittest.TestCase):
 if HAVE_GRAMPS:
     from gramps.gen.db import DbTxn
     from gramps.gen.db.utils import make_database
-    from gramps.gen.lib import ChildRef, Date, Family, Person, EventType
+    from gramps.gen.lib import ChildRef, ChildRefType, Date, Family, Person, EventType
 
     sys.path.insert(0, HERE)
     import test_intake_apply_gramps as base  # noqa: E402
@@ -233,7 +233,8 @@ if HAVE_GRAMPS:
             self.assertIn("reminder: the sync add-on holds person merges", text)
             self.assertEqual(c["skipped, competing values"], 1)                 # father year 1951 against 1950
             self.assertEqual(c["skipped, parent not in tree"], 1)
-            self.assertEqual(c["skipped, ambiguous family"], 3)                 # Mavi, Pell Marnwick and the Marriage of the anchor with two families
+            self.assertEqual(c["skipped, ambiguous family"], 1)                 # the Marriage of the anchor with two families
+            self.assertEqual(c["families created with an unknown parent"], 2)  # Mavi and Pell Marnwick
             self.assertEqual(c["skipped, same-name tie"], 1)
             self.assertEqual(c["skipped, same value already in tree"], 2)       # Corva's own name, and the spouse already a partner
             self.assertEqual(c["skipped, person id not in tree"], 1)            # the merge row whose away person is missing
@@ -283,8 +284,25 @@ if HAVE_GRAMPS:
             self.assertEqual(db.get_person_from_handle(family_of_child("Kest").get_mother_handle()).get_gramps_id(), "I0112")
             self.assertEqual(db.get_person_from_handle(family_of_child("Lomi").get_mother_handle()).get_gramps_id(), "I0111")
             self.assertEqual(db.get_person_from_handle(family_of_child("Nobel").get_mother_handle()).get_gramps_id(), "I0116")
-            self.assertEqual([p for p in db.iter_people() if p.get_primary_name().get_first_name() in ("Mavi", "Pell")
-                              and p.get_primary_name().get_surname() != "Ostrander"], [])      # skipped as ambiguous, never guessed
+            # an unknown other parent: a new family with a marked placeholder, one per family, the child's relation to it Unknown
+            holders = [p for p in db.iter_people() if p.get_primary_name().get_first_name() == "Unknown"]
+            self.assertEqual(len(holders), 2)
+            for h in holders:
+                pairs = [(a.get_type().xml_str(), a.get_value()) for a in h.get_attribute_list()]
+                self.assertIn(("hfy-placeholder", "unknown-parent"), pairs)
+                self.assertIn("hfy-intake-key", [k for k, _v in pairs])
+                self.assertIn(db.get_tag_from_name("hfy-intake").get_handle(), h.get_tag_list())
+                self.assertEqual(db.get_note_from_handle(h.get_note_list()[0]).get(), "placeholder for an unknown parent")
+                self.assertEqual(h.get_gender(), Person.UNKNOWN)
+                self.assertEqual(len(h.get_family_handle_list()), 1)
+            for first, anchor_id in (("Mavi", "I0110"), ("Pell", "I0117")):
+                kid = [p for p in db.iter_people() if p.get_primary_name().get_first_name() == first and p.get_primary_name().get_surname() != "Ostrander"][0]
+                f = db.get_family_from_handle(kid.get_parent_family_handle_list()[0])
+                self.assertEqual(db.get_person_from_handle(f.get_father_handle()).get_gramps_id(), anchor_id)
+                self.assertEqual(db.get_person_from_handle(f.get_mother_handle()).get_primary_name().get_first_name(), "Unknown")
+                cr = f.get_child_ref_list()[0]
+                self.assertEqual((int(cr.get_father_relation()), int(cr.get_mother_relation())), (ChildRefType.BIRTH, ChildRefType.UNKNOWN))
+                self.assertEqual(len(byid(anchor_id).get_family_handle_list()), {"I0110": 3, "I0117": 3}[anchor_id])
             # same-name: Orlo rows went to the person with the near death year, no new Orlo
             orlos = [p for p in db.iter_people() if p.get_primary_name().get_first_name() == "Orlo"]
             self.assertEqual(len(orlos), 2)
