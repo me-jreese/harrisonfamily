@@ -144,7 +144,7 @@ if HAVE_GRAMPS:
              source_key="death-index.tsv:row-nine", citation_page="row-nine"),
         dict(**{"class": "new-person-gramps", "kind": "fact:new-person"}, event_type="Death", date_text="1950", precision="year"),   # no name: unclassifiable
         dict(**{"class": "manual-gramps", "kind": "manual:add-alias"}, person_id="I0002", surname="Zephyrine"),
-        dict(**{"class": "manual-gramps", "kind": "manual:merge-duplicate-person"}, person_id="I0002"),
+        dict(**{"class": "manual-gramps", "kind": "manual:merge-duplicate-person"}, person_id="I0002", related_id="I0003"),   # parent and child: Gramps refuses
         dict(**{"class": "manual-gramps", "kind": "manual:drop-placeholder"}, person_id="I0002"),
         dict(**{"class": "allowlist-add", "kind": "invitee"}, person_id="I0001", email="nobody@example.org"),
         dict(**{"class": "allowlist-hold", "kind": "invitee"}, person_id="I0002", email="nobody@example.org"),
@@ -200,7 +200,7 @@ if HAVE_GRAMPS:
             self.assertEqual(c["would create tags"], 1)
             self.assertEqual(c["would create families"], 3)
             self.assertEqual(c["would create sources"], 3)
-            self.assertEqual(c["skipped, merge"], 1)
+            self.assertEqual(c["skipped, merge refused by Gramps"], 1)
             self.assertEqual(c["skipped, allowlist"], 2)
             self.assertEqual(c["skipped, person id not in tree"], 1)
             self.assertEqual(c["skipped, manual kind not applied here"], 1)

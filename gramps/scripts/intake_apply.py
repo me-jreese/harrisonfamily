@@ -34,12 +34,20 @@ REQUIRED_COLUMNS = ("class", "kind")
 OLD_BIRTH_YEARS = 110
 
 SKIP_LABELS = (
-    ("merge", "merge"), ("allowlist", "allowlist"), ("manual-other", "manual kind not applied here"),
+    ("allowlist", "allowlist"), ("manual-other", "manual kind not applied here"),
     ("unclassifiable", "unclassifiable"), ("person-not-in-tree", "person id not in tree"),
     ("ambiguous-duplicate", "ambiguous duplicate"), ("ambiguous-family", "ambiguous family"),
     ("event-not-found", "event to correct not found"), ("exists-in-tree", "event already in tree"),
-    ("same-in-tree", "same value already in tree"), ("competing", "competing values"), ("parent-exists", "parent already in tree"),
+    ("same-in-tree", "same value already in tree"), ("competing", "competing values"), ("same-name-tie", "same-name tie"),
+    ("parent-not-in-tree", "parent not in tree"), ("implausible", "value implausible for the person"), ("merge-refused", "merge refused by Gramps"),
 )
+PARENT_KINDS = ("father_name", "mother_name", "father_year", "mother_year")
+EVENT_TYPES = {"residence": "Residence", "census": "Census", "baptism": "Baptism", "christening": "Christening", "christen": "Christening",
+               "military": "Military Service", "military service": "Military Service", "occupation": "Occupation", "burial": "Burial",
+               "cremation": "Cremation", "probate": "Probate", "obituary": "Obituary", "funeral": "Funeral", "other": "Other"}
+CUSTOM_EVENT_TYPES = ("Obituary", "Funeral", "Other")
+PLACEHOLDER_ATTR, PLACEHOLDER_VALUE = "hfy-placeholder", "unknown-parent"
+REMINDER_MERGE = "reminder: the sync add-on holds person merges until merges are enabled on the website (an admin switch that needs io's go-ahead)"
 CREATE_LABELS = (("persons", "persons"), ("events", "events"), ("citations", "citations"), ("sources", "sources"),
                  ("families", "families"), ("tags", "tags"), ("notes", "notes"), ("alt_names", "alternate names"))
 
@@ -246,7 +254,7 @@ def _gramps():
     """The Gramps names the engine needs, imported only when a tree is opened."""
     from types import SimpleNamespace
     from gramps.gen.db import DbTxn
-    from gramps.gen.lib import (Attribute, AttributeType, ChildRef, Citation, Date, Event, EventRef, EventRoleType, EventType, Family,
+    from gramps.gen.lib import (Attribute, AttributeType, ChildRef, ChildRefType, Citation, Date, Event, EventRef, EventRoleType, EventType, Family,
                                 FamilyRelType, Name, NameType, Note, NoteType, Person, Source, SrcAttribute, SrcAttributeType, Surname, Tag)
     from gramps.gen.utils.id import create_id
     from gramps.gen.datehandler import displayer
@@ -262,7 +270,12 @@ class Engine(object):
         self.tag = None
         self.index = {k: {} for k in ("person", "event", "family", "citation", "source")}
         self.tree_names = set()
+        self.by_name = collections.defaultdict(list)
+        self.gen_cache = {}
+        self.spouse_names = collections.defaultdict(list)
         self.new_person_events = {}
+        self.cur_row = None
+        self.outcomes = []
 
     # -- setup
     def prepare(self):
@@ -272,8 +285,7 @@ class Engine(object):
                 for key in self._keys_of(kind, obj):
                     self.index[kind][key] = obj.get_handle()
         for p in s.iter_all("person"):
-            n = p.get_primary_name()
-            self.tree_names.add(norm_name(n.get_first_name(), n.get_surname()))
+            self.index_name(p)
         tag = s.db.get_tag_from_name(self.tag_name)
         if tag is None:
             with s.txn("HFY intake: create the %s tag" % self.tag_name):
@@ -283,6 +295,15 @@ class Engine(object):
                 s.add("tag", tag)
             self.stats["tags"] += 1
         self.tag = tag
+
+    def person_name_keys(self, p):
+        return set(norm_name(n.get_first_name(), n.get_surname()) for n in [p.get_primary_name()] + list(p.get_alternate_names()))
+
+    def index_name(self, p):
+        for k in self.person_name_keys(p):
+            self.tree_names.add(k)
+            if p.get_handle() not in self.by_name[k]:
+                self.by_name[k].append(p.get_handle())
 
     def _keys_of(self, kind, obj):
         attrs = obj.get_attribute_list()
@@ -318,6 +339,7 @@ class Engine(object):
         return obj
 
     def _touch(self, kind, obj):
+        self.gen_cache.clear()
         self._tag(obj)
         self.s.commit(kind, obj)
 
@@ -377,7 +399,7 @@ class Engine(object):
         out = []
         for ref in person.get_event_ref_list():
             ev = self.s.get("event", ref.ref)
-            if ev is not None and int(ev.get_type()) == etype:
+            if ev is not None and ev.get_type() == etype:
                 out.append((ref, ev))
         return out
 
@@ -387,7 +409,11 @@ class Engine(object):
         return any(self.person_events(person, t) for t in (self.g.EventType.DEATH, self.g.EventType.BURIAL))
 
     def etype(self, name):
-        return self.g.EventType(name)
+        """The Gramps EventType of a plan event name: the mapped types, Obituary, Funeral and Other as Custom, any other name as Gramps reads it."""
+        want = EVENT_TYPES.get((name or "").strip().casefold(), name)
+        if want in CUSTOM_EVENT_TYPES:
+            return self.g.EventType((self.g.EventType.CUSTOM, want))
+        return self.g.EventType(want)
 
     def add_event(self, owner, kind, ev_type, date, key, role):
         ev = self.g.Event()
@@ -422,16 +448,16 @@ class Engine(object):
         if not etype_name or not row.get("date_text"):
             return skip("unclassifiable")
         et = self.etype(etype_name)
-        is_family = int(et) == self.g.EventType.MARRIAGE
+        is_family = et == self.g.EventType.MARRIAGE
         correction = row["class"] == "proposal-correction"
         spec = parse_date(row["date_text"], row.get("precision", ""))
-        if int(et) == self.g.EventType.BIRTH:
+        if et == self.g.EventType.BIRTH:
             planned_death = bool(self.new_person_events.get(pid))
             spec = self.birth_spec(spec, self.is_deceased(person, planned_death))
         owner_kind, owner = "person", person
         if is_family:
-            fam = self.family_for_event(person, et)
-            if fam is None or fam == "many":
+            fam, st = self.choose_family(person, row, year=spec.year)
+            if fam is None or st == "ambiguous":
                 return skip("ambiguous-family")
             owner_kind, owner = "family", fam
         key = make_key("event", "corr" if correction else "new", pid, etype_name, row["date_text"], row.get("precision", ""))
@@ -444,18 +470,18 @@ class Engine(object):
                 self.s.commit("event", ev)
                 self._touch(owner_kind, owner)
             return "applied" if changed else "already"
-        found = self.person_events(person, int(et)) if not is_family else [
+        found = self.person_events(person, et) if not is_family else [
             (r, self.s.get("event", r.ref)) for r in owner.get_event_ref_list() if self.s.get("event", r.ref).get_type() == et]
         if correction:
             if not found:
                 return skip("event-not-found")
             if len(found) > 1:
-                ref = person.get_birth_ref() if int(et) == self.g.EventType.BIRTH else person.get_death_ref() if int(et) == self.g.EventType.DEATH else None
+                ref = person.get_birth_ref() if et == self.g.EventType.BIRTH else person.get_death_ref() if et == self.g.EventType.DEATH else None
                 found = [(r, e) for r, e in found if ref is not None and r.ref == ref.ref]
                 if len(found) != 1:
                     return skip("ambiguous-duplicate")
             ev = found[0][1]
-            old_spec_text = self.describe(ev.get_date_object(), int(et) == self.g.EventType.BIRTH)
+            old_spec_text = self.describe(ev.get_date_object(), et == self.g.EventType.BIRTH)
             new_date = self.make_date(spec)
             if self.same_date(ev.get_date_object(), new_date):
                 return skip("same-in-tree")
@@ -465,7 +491,7 @@ class Engine(object):
             self.cite(ev, key, row, changed)
             note = self.g.Note()
             note.set("HFY intake: date changed from %s to %s. A headstone supersedes the earlier value." % (
-                old_spec_text, self.describe(new_date, int(et) == self.g.EventType.BIRTH)))
+                old_spec_text, self.describe(new_date, et == self.g.EventType.BIRTH)))
             note.set_type(self.g.NoteType(self.g.NoteType.EVENT))
             self._new("note", note)
             ev.add_note(note.get_handle())
@@ -478,7 +504,7 @@ class Engine(object):
             same = any(self.same_date(e.get_date_object(), self.make_date(spec)) for _r, e in found)
             if same:
                 return skip("same-in-tree")
-            if int(et) in (self.g.EventType.BIRTH, self.g.EventType.DEATH):
+            if et in (self.g.EventType.BIRTH, self.g.EventType.DEATH):
                 return skip("exists-in-tree")
         ev = self.add_event(owner, owner_kind, et, self.make_date(spec), key, self.g.EventRoleType.FAMILY if is_family else self.g.EventRoleType.PRIMARY)
         self.cite(ev, key, row, changed)
@@ -497,7 +523,107 @@ class Engine(object):
             return str(date.get_year())
         return self.g.displayer.display(date)
 
-    # -- people
+    # -- people, and telling same-name people apart
+    def _year_of(self, ev):
+        d = ev.get_date_object() if ev is not None else None
+        return d.get_year() if d is not None and not _is_text(d) else 0
+
+    def _life_year(self, p, ref, etype):
+        if ref is not None:
+            return self._year_of(self.s.get("event", ref.ref))
+        found = self.person_events(p, etype)
+        return self._year_of(found[0][1]) if found else 0
+
+    def life(self, p):
+        """(birth year, death year) of a person, 0 where unknown."""
+        return self._life_year(p, p.get_birth_ref(), self.g.EventType.BIRTH), self._life_year(p, p.get_death_ref(), self.g.EventType.DEATH)
+
+    def generation(self, p, _seen=None):
+        """Ancestor steps from the tree's root families: 0 for a person with no parents, else 1 + the deepest parent."""
+        h = p.get_handle()
+        if h in self.gen_cache:
+            return self.gen_cache[h]
+        seen = _seen if _seen is not None else set()
+        if h in seen:
+            return 0
+        seen.add(h)
+        best = 0
+        for fh in p.get_parent_family_handle_list():
+            fam = self.s.get("family", fh)
+            for ph in ((fam.get_father_handle(), fam.get_mother_handle()) if fam is not None else ()):
+                par = self.s.get("person", ph) if ph else None
+                if par is not None:
+                    best = max(best, 1 + self.generation(par, seen))
+        seen.discard(h)
+        self.gen_cache[h] = best
+        return best
+
+    def plausible(self, cand, hint):
+        """None when the rules rule the candidate out, else the number of positive matches. Hint keys: birth, death, event (years the
+        row names), anchor and rel (how the candidate relates to the anchor: parent, child or spouse), gender."""
+        b, d = self.life(cand)
+        score = 0
+        hb, hd, he = hint.get("birth", 0), hint.get("death", 0), hint.get("event", 0)
+        if hb and b:
+            if abs(hb - b) > 2:
+                return None
+            score += 1
+        if hd and d:
+            if abs(hd - d) > 2:
+                return None
+            score += 1
+        if he and ((b and he < b) or (d and he > d + 1)):
+            return None
+        gender = hint.get("gender")
+        if gender and cand.get_gender() not in (cand.UNKNOWN, gender):
+            return None
+        anchor, rel = hint.get("anchor"), hint.get("rel")
+        if anchor is not None and rel:
+            ab, ad = self.life(anchor)
+            cb = b or hb
+            ag, cg = self.generation(anchor), self.generation(cand)
+            if rel == "parent":
+                if ab and cb and not 14 <= ab - cb <= 60:
+                    return None
+                if ab and d and d < ab - 1:
+                    return None
+                if ag > 0 and cg >= ag:
+                    return None
+                score += 1 if ab and cb else 0
+            elif rel == "child":
+                if ab and cb and not 14 <= cb - ab <= 60:
+                    return None
+                if cb and ad and cb > ad + 1 and anchor.get_gender() != anchor.MALE:
+                    return None
+                if cand.get_parent_family_handle_list() and cg <= ag:
+                    return None
+                score += 1 if ab and cb else 0
+            elif rel == "spouse":
+                if ab and cb and abs(ab - cb) > 25:
+                    return None
+                if ag > 0 and cg > 0 and abs(ag - cg) > 1:
+                    return None
+                score += 1 if ab and cb else 0
+        return score
+
+    def resolve(self, given, surname, hint, exclude=(), only=None):
+        """("one", person), ("none", None) or ("tie", None) among the tree's people of that name. A tie is never guessed."""
+        scored = []
+        for h in self.by_name.get(norm_name(given, surname), ()):
+            if h in exclude or (only is not None and h not in only):
+                continue
+            c = self.s.get("person", h)
+            sc = self.plausible(c, hint) if c is not None else None
+            if sc is not None:
+                scored.append((sc, c))
+        if not scored:
+            return "none", None
+        if len(scored) == 1:
+            return "one", scored[0][1]
+        top = max(sc for sc, _c in scored)
+        best = [c for sc, c in scored if sc == top]
+        return ("one", best[0]) if top > 0 and len(best) == 1 else ("tie", None)
+
     def make_person(self, given, surname, gender, key):
         p = self.g.Person()
         name = self.g.Name()
@@ -511,6 +637,7 @@ class Engine(object):
         self.stats["persons"] += 1
         if norm_name(given, surname) in self.tree_names:
             self.stats["new_name_in_tree"] += 1
+        self.index_name(p)
         return p
 
     def new_family(self, father, mother):
@@ -533,105 +660,432 @@ class Engine(object):
         fam.add_child_ref(ref)
         child.add_parent_family_handle(fam.get_handle())
 
+    def other_partner(self, fam, person):
+        h = fam.get_mother_handle() if fam.get_father_handle() == person.get_handle() else fam.get_father_handle()
+        return self.s.get("person", h) if h else None
+
+    def marriage_year(self, fam):
+        for r in fam.get_event_ref_list():
+            ev = self.s.get("event", r.ref)
+            if ev is not None and ev.get_type() == self.g.EventType.MARRIAGE:
+                return self._year_of(ev)
+        return 0
+
+    def choose_family(self, person, row, year=0, child_year=0):
+        """(family, "ok") of the person's partner families: the only one; else by (a) the other parent named in the row or, for the
+        same anchor, in a spouse row (name with plausibility), (b) years; else (None, "ambiguous"). (None, "none") when there is none."""
+        fams = [f for f in (self.s.get("family", h) for h in person.get_family_handle_list()) if f is not None]
+        if not fams:
+            return None, "none"
+        if len(fams) == 1:
+            return fams[0], "ok"
+        related = (row.get("related_id") or "").upper()
+        named = list(self.spouse_names.get((row.get("person_id") or "").upper(), ()))
+        hits = []
+        for f in fams:
+            other = self.other_partner(f, person)
+            if other is None:
+                continue
+            if related and other.get_gramps_id() == related:
+                hits.append(f)
+            elif any(norm_name(g_, s_) in self.person_name_keys(other) for g_, s_ in named) and self.plausible(other, {"anchor": person, "rel": "spouse"}) is not None:
+                hits.append(f)
+        if len(hits) == 1:
+            return hits[0], "ok"
+        if child_year:
+            pos = []
+            for f in fams:
+                my = self.marriage_year(f)
+                ends = [self.life(x)[1] for x in (self.s.get("person", f.get_father_handle()) if f.get_father_handle() else None,
+                                                  self.s.get("person", f.get_mother_handle()) if f.get_mother_handle() else None) if x is not None]
+                if my and child_year >= my and all(not e or child_year <= e + 1 for e in ends):
+                    pos.append(f)
+            if len(pos) == 1:
+                return pos[0], "ok"
+            if not pos:
+                fit = []
+                for f in fams:
+                    if self.marriage_year(f):
+                        continue
+                    ps = [self.s.get("person", h) for h in (f.get_father_handle(), f.get_mother_handle()) if h]
+                    if all(not self.life(x)[0] or 14 <= child_year - self.life(x)[0] <= 60 for x in ps if x is not None and x.get_handle() != person.get_handle()):
+                        fit.append(f)
+                if len(fit) == 1:
+                    return fit[0], "ok"
+        if year:
+            fit = []
+            for f in fams:
+                my = self.marriage_year(f)
+                if my and my != year:
+                    continue
+                ps = [self.s.get("person", h) for h in (f.get_father_handle(), f.get_mother_handle()) if h]
+                if all(not self.life(x)[0] or year - self.life(x)[0] >= 14 for x in ps if x is not None) and \
+                   all(not self.life(x)[1] or year <= self.life(x)[1] for x in ps if x is not None):
+                    fit.append(f)
+            if len(fit) == 1:
+                return fit[0], "ok"
+        return None, "ambiguous"
+
+    def parent_family(self, anchor, rel, given, surname, year):
+        """(family, "ok"), (None, "none") or (None, "ambiguous"): the anchor's parent family, the birth relation first, then the
+        one whose parent in that role matches the form's name (or year)."""
+        fams = [f for f in (self.s.get("family", h) for h in anchor.get_parent_family_handle_list()) if f is not None]
+        if not fams:
+            return None, "none"
+        if len(fams) > 1:
+            birth = []
+            for f in fams:
+                for cr in f.get_child_ref_list():
+                    if cr.ref == anchor.get_handle() and cr.get_father_relation() == self.g.ChildRefType.BIRTH and cr.get_mother_relation() == self.g.ChildRefType.BIRTH:
+                        birth.append(f)
+            fams = birth or fams
+        if len(fams) > 1:
+            hits = []
+            for f in fams:
+                ph = f.get_father_handle() if rel == "father" else f.get_mother_handle()
+                par = self.s.get("person", ph) if ph else None
+                if par is None:
+                    continue
+                if (given or surname) and norm_name(given, surname) in self.person_name_keys(par):
+                    hits.append(f)
+                elif year and self.life(par)[0] and abs(self.life(par)[0] - year) <= 2:
+                    hits.append(f)
+            fams = hits
+        return (fams[0], "ok") if len(fams) == 1 else (None, "ambiguous")
+
+    def set_birth_year(self, person, year, key, row):
+        """Adds a year-only Birth to a person with none (or with an empty one). The caller has checked it is not a different year."""
+        ev = self.add_event(person, "person", self.etype("Birth"), self.make_date(DateSpec(year)), key, self.g.EventRoleType.PRIMARY)
+        changed = []
+        self.cite(ev, key, row, changed)
+        self.s.commit("event", ev)
+        self._touch("person", person)
+
+    def link_parent(self, anchor, fam, person, rel):
+        if fam is None:
+            fam = self.new_family(person if rel == "father" else None, person if rel == "mother" else None)
+            self.add_child(fam, anchor)
+        else:
+            (fam.set_father_handle if rel == "father" else fam.set_mother_handle)(person.get_handle())
+            person.add_family_handle(fam.get_handle())
+        self.s.commit("person", person)
+        self._touch("family", fam)
+        self._touch("person", anchor)
+
+    def do_parent(self, row, skip):
+        """father_name, mother_name, father_year, mother_year and the new-relative father and mother rows. The parent is looked up
+        from the anchor's parent family first; a second father or mother is never made."""
+        pid = row["person_id"].upper()
+        anchor = self.s.person_by_gid(pid)
+        if anchor is None:
+            return skip("person-not-in-tree")
+        kind = row.get("kind", "")
+        rel = row.get("relation") or ("father" if kind.startswith("father") else "mother" if kind.startswith("mother") else "")
+        if rel not in ("father", "mother"):
+            return skip("unclassifiable")
+        given, surname = row.get("given", ""), row.get("surname", "")
+        ym = re.search(r"\b(\d{4})\b", row.get("form_value", "") if kind.endswith("_year") else "")
+        year = int(ym.group(1)) if ym else 0
+        if kind.endswith("_year"):
+            if not year:
+                return skip("unclassifiable")
+        elif not (given or surname):
+            return skip("unclassifiable")
+        fam, st = self.parent_family(anchor, rel, given, surname, year)
+        if st == "ambiguous":
+            return skip("ambiguous-family")
+        ph = (fam.get_father_handle() if rel == "father" else fam.get_mother_handle()) if fam is not None else None
+        parent = self.s.get("person", ph) if ph else None
+        rkey = make_key("relative", pid, rel, norm_name(given), norm_name(surname), row.get("birth_year", ""))
+        if kind.endswith("_year"):
+            ekey = make_key("event", "parent-year", pid, rel, year)
+            if ekey in self.index["event"]:
+                return "already"
+            if parent is None:
+                return skip("parent-not-in-tree")
+            ab = self.life(anchor)[0]
+            if ab and not 14 <= ab - year <= 60:
+                return skip("implausible")
+            births = self.person_events(parent, self.g.EventType.BIRTH)
+            if births:
+                if any(self._year_of(e) == year for _r, e in births):
+                    return skip("same-in-tree")
+                return skip("competing")
+            self.set_birth_year(parent, year, ekey, row)
+            return "applied"
+        if rkey in self.index["person"]:
+            return "already"
+        if parent is not None:
+            pn = parent.get_primary_name()
+            g_eff, s_eff = given or pn.get_first_name(), surname or pn.get_surname()
+            if norm_name(g_eff, s_eff) in self.person_name_keys(parent):
+                return skip("same-in-tree")
+            name = self.g.Name()
+            name.set_first_name(g_eff)
+            sn = self.g.Surname()
+            sn.set_surname(s_eff)
+            name.add_surname(sn)
+            maiden = rel == "mother" and norm_name(s_eff) != norm_name(pn.get_surname())
+            name.set_type(self.g.NameType(self.g.NameType.BIRTH if maiden else self.g.NameType.AKA))
+            parent.add_alternate_name(name)
+            self._mark("person", parent, rkey)
+            self.index_name(parent)
+            self._touch("person", parent)
+            self.stats["alt_names"] += 1
+            return "applied"
+        hint = {"anchor": anchor, "rel": "parent", "gender": anchor.MALE if rel == "father" else anchor.FEMALE}
+        status, cand = self.resolve(given, surname, hint, exclude={anchor.get_handle()})
+        if status == "tie":
+            return skip("same-name-tie")
+        if status == "one":
+            self._mark("person", cand, rkey)
+            self.link_parent(anchor, fam, cand, rel)
+            self.stats["existing_same_name"] += 1
+            return "applied"
+        person = self.make_person(given, surname, "male" if rel == "father" else "female", rkey)
+        by = re.fullmatch(r"\d{4}", row.get("birth_year", ""))
+        if by:
+            ev = self.add_event(person, "person", self.etype("Birth"), self.make_date(DateSpec(int(by.group(0)))), make_key("event", "birth", rkey), self.g.EventRoleType.PRIMARY)
+            self.s.commit("event", ev)
+        self.s.commit("person", person)
+        self.link_parent(anchor, fam, person, rel)
+        return "applied"
+
     def do_relative(self, row, skip):
+        """Child and spouse rows (new-relative, and the manual spouse and child kinds). A same-name person already in the tree is
+        used when the rules pick one; a tie is skipped."""
         pid = row["person_id"].upper()
         anchor = self.s.person_by_gid(pid)
         if anchor is None:
             return skip("person-not-in-tree")
         rel = row.get("relation") or ("spouse" if row.get("kind") == "manual:new-spouse" else "")
         given, surname = row.get("given", ""), row.get("surname", "")
-        if rel not in ("child", "spouse", "father", "mother") or not (given or surname):
+        if rel not in ("child", "spouse") or not (given or surname):
             return skip("unclassifiable")
         key = make_key("relative", pid, rel, norm_name(given), norm_name(surname), row.get("birth_year", ""))
         if key in self.index["person"]:
             return "already"
+        by = int(row["birth_year"]) if re.fullmatch(r"\d{4}", row.get("birth_year", "")) else 0
+        hint = {"anchor": anchor, "rel": rel, "birth": by}
+        unknown_parent = False
+        fams = [f for f in (self.s.get("family", h) for h in anchor.get_family_handle_list()) if f is not None]
+        if rel == "child":
+            kids = set(cr.ref for f in fams for cr in f.get_child_ref_list())
+            status, cand = self.resolve(given, surname, dict(hint, rel=None), only=kids)
+            if status == "tie":
+                return skip("same-name-tie")
+            if status == "one":
+                if not by:
+                    return skip("same-in-tree")
+                births = self.person_events(cand, self.g.EventType.BIRTH)
+                if births:
+                    return skip("same-in-tree" if any(self._year_of(e) == by for _r, e in births) else "competing")
+                self._mark("person", cand, key)
+                self.set_birth_year(cand, by, make_key("event", "birth", key), row)
+                return "applied"
+            fam, st = self.choose_family(anchor, row, child_year=by)
+            unknown_parent = st == "ambiguous"
+            if unknown_parent:
+                fam = None
+        else:
+            partners = set(h for f in fams for h in (f.get_father_handle(), f.get_mother_handle()) if h and h != anchor.get_handle())
+            status, cand = self.resolve(given, surname, dict(hint, rel=None), only=partners)
+            if status == "tie":
+                return skip("same-name-tie")
+            if status == "one":
+                return skip("same-in-tree")
+            if len(partners) == 1 and row.get("kind") in ("spouse", "manual:new-spouse"):
+                only = self.s.get("person", next(iter(partners)))
+                pn = only.get_primary_name()
+                if given and surname and norm_name(given) == norm_name(pn.get_first_name()) and norm_name(surname) != norm_name(pn.get_surname()):
+                    name = self.g.Name()
+                    name.set_first_name(given)
+                    sn = self.g.Surname()
+                    sn.set_surname(surname)
+                    name.add_surname(sn)
+                    name.set_type(self.g.NameType(self.g.NameType.MARRIED))
+                    only.add_alternate_name(name)
+                    self._mark("person", only, key)
+                    self.index_name(only)
+                    self._touch("person", only)
+                    self.stats["alt_names"] += 1
+                    return "applied"
+            fam = None
+        status, cand = self.resolve(given, surname, hint, exclude={anchor.get_handle()})
+        if status == "tie":
+            return skip("same-name-tie")
         gender = {"father": "male", "mother": "female"}.get(rel, "")
-        fam = None
-        if rel == "child":
-            fams = anchor.get_family_handle_list()
-            if len(fams) > 1:
-                return skip("ambiguous-family")
-            fam = self.s.get("family", fams[0]) if fams else None
-        elif rel in ("father", "mother"):
-            fams = anchor.get_parent_family_handle_list()
-            if len(fams) > 1:
-                return skip("ambiguous-family")
-            fam = self.s.get("family", fams[0]) if fams else None
-            if fam is not None and (fam.get_father_handle() if rel == "father" else fam.get_mother_handle()):
-                return skip("parent-exists")
-        person = self.make_person(given, surname, gender, key)
-        year = re.fullmatch(r"\d{4}", row.get("birth_year", ""))
-        if year:
-            ev = self.add_event(person, "person", self.etype("Birth"), self.make_date(DateSpec(int(year.group(0)))),
-                                make_key("event", "birth", key), self.g.EventRoleType.PRIMARY)
-            self.s.commit("event", ev)
-        if rel == "child":
+        if status == "one":
+            person = cand
+            self._mark("person", person, key)
+            self.stats["existing_same_name"] += 1
+        else:
+            person = self.make_person(given, surname, gender, key)
+            if by:
+                ev = self.add_event(person, "person", self.etype("Birth"), self.make_date(DateSpec(by)), make_key("event", "birth", key), self.g.EventRoleType.PRIMARY)
+                self.s.commit("event", ev)
+        if rel == "child" and unknown_parent:
+            fam = self.unknown_parent_family(anchor, person, key)
+        elif rel == "child":
             if fam is None:
                 male = anchor.get_gender() != anchor.FEMALE
                 fam = self.new_family(anchor if male else None, None if male else anchor)
             self.add_child(fam, person)
-        elif rel == "spouse":
+        else:
             male = anchor.get_gender() != anchor.FEMALE
             fam = self.new_family(anchor if male else person, person if male else anchor)
-        else:
-            if fam is None:
-                fam = self.new_family(person if rel == "father" else None, person if rel == "mother" else None)
-                self.add_child(fam, anchor)
-            else:
-                (fam.set_father_handle if rel == "father" else fam.set_mother_handle)(person.get_handle())
-                person.add_family_handle(fam.get_handle())
         self.s.commit("person", person)
         self._touch("family", fam)
         self._touch("person", anchor)
         return "applied"
 
+    def unknown_parent_family(self, anchor, child, key):
+        """The other parent of a child of an anchor with several families cannot be told: a NEW family with the anchor as the known
+        parent and a NEW placeholder person (Unknown Unknown, marked hfy-placeholder = unknown-parent) as the other partner. The child's
+        relation to the placeholder is Unknown. Never one placeholder for two families; both carry the intake key."""
+        placeholder = self.g.Person()
+        name = self.g.Name()
+        name.set_first_name("Unknown")
+        sn = self.g.Surname()
+        sn.set_surname("Unknown")
+        name.add_surname(sn)
+        placeholder.set_primary_name(name)
+        placeholder.set_gender(placeholder.UNKNOWN)
+        a = self.g.Attribute()
+        a.set_type(self.g.AttributeType((self.g.AttributeType.CUSTOM, PLACEHOLDER_ATTR)))
+        a.set_value(PLACEHOLDER_VALUE)
+        placeholder.add_attribute(a)
+        self._new("person", placeholder, make_key("placeholder", key))
+        self.stats["persons"] += 1
+        note = self.g.Note()
+        note.set("placeholder for an unknown parent")
+        note.set_type(self.g.NoteType(self.g.NoteType.PERSON))
+        self._new("note", note)
+        placeholder.add_note(note.get_handle())
+        self.stats["notes"] += 1
+        self.s.commit("person", placeholder)
+        male = anchor.get_gender() != anchor.FEMALE
+        fam = self.new_family(anchor if male else placeholder, placeholder if male else anchor)
+        self._mark("family", fam, make_key("family", "unknown-parent", key))
+        ref = self.g.ChildRef()
+        ref.set_reference_handle(child.get_handle())
+        known, unknown = (ref.set_father_relation, ref.set_mother_relation) if male else (ref.set_mother_relation, ref.set_father_relation)
+        known(self.g.ChildRefType(self.g.ChildRefType.BIRTH))
+        unknown(self.g.ChildRefType(self.g.ChildRefType.UNKNOWN))
+        fam.add_child_ref(ref)
+        child.add_parent_family_handle(fam.get_handle())
+        self._touch("person", placeholder)
+        self.stats["unknown_parent_families"] += 1
+        return fam
+
     def do_alias(self, row, skip):
+        """manual:add-alias: an alternate name of type Married Name. The plan writes the alias in surname (a lone word in given)."""
         pid = row["person_id"].upper()
         person = self.s.person_by_gid(pid)
         if person is None:
             return skip("person-not-in-tree")
-        surname = row.get("surname", "")
+        surname, given = row.get("surname", ""), row.get("given", "")
+        if not surname and given and "name-no-surname" in _flags(row):
+            surname, given = given, ""
         if not surname:
             return skip("unclassifiable")
-        given = row.get("given") or person.get_primary_name().get_first_name()
-        for n in person.get_alternate_names():
-            if norm_name(n.get_first_name(), n.get_surname()) == norm_name(given, surname):
-                return "already"
+        given = given or person.get_primary_name().get_first_name()
+        if norm_name(given, surname) in self.person_name_keys(person):
+            return "already"
         name = self.g.Name()
         name.set_first_name(given)
         sn = self.g.Surname()
         sn.set_surname(surname)
         name.add_surname(sn)
-        name.set_type(self.g.NameType(self.g.NameType.AKA))
+        name.set_type(self.g.NameType(self.g.NameType.MARRIED))
         person.add_alternate_name(name)
+        self.index_name(person)
         self._touch("person", person)
         self.stats["alt_names"] += 1
         return "applied"
 
+    def do_merge(self, row, skip):
+        """manual:merge-duplicate-person: person_id is kept, related_id is merged away, through Gramps' own merge query."""
+        keep_id, away_id = row.get("person_id", "").upper(), row.get("related_id", "").upper()
+        if not keep_id or not away_id or keep_id == away_id:
+            return skip("unclassifiable")
+        key = make_key("merge", keep_id, away_id)
+        if key in self.index["person"]:
+            return "already"
+        keep, away = self.s.person_by_gid(keep_id), self.s.person_by_gid(away_id)
+        if keep is None or away is None:
+            return skip("person-not-in-tree")
+        from gramps.gen.merge import MergePersonQuery
+        from gramps.gen.errors import MergeError
+        try:
+            query = MergePersonQuery(self.s.db, keep, away)
+        except MergeError:
+            return skip("merge-refused")
+        self.stats["merges"] += 1
+        self.stats["notes"] += 1
+        if not self.s.apply_mode:
+            return "applied"
+        query.execute(trans=self.s.trans)
+        self.gen_cache.clear()
+        kept = self.s.db.get_person_from_handle(keep.get_handle())
+        note = self.g.Note()
+        note.set("HFY intake: a duplicate person was merged into this one, as approved.")
+        note.set_type(self.g.NoteType(self.g.NoteType.PERSON))
+        self._new("note", note)
+        kept.add_note(note.get_handle())
+        self._mark("person", kept, key)
+        self._touch("person", kept)
+        self.index_name(kept)
+        return "applied"
+
+    def new_person_hint(self, rows):
+        hint = {}
+        for r in rows:
+            y = re.match(r"\d{4}", r.get("date_text", "") or "")
+            if not y:
+                continue
+            et = r.get("event_type")
+            hint["birth" if et == "Birth" else "death" if et == "Death" else "event"] = int(y.group(0))
+        return hint
+
     def do_new_person(self, rows, skip):
-        """One person for a cluster of rows (same name, event type and year); events and citations from every row."""
+        """One person for a cluster of rows (same name, event type and year); events and citations from every row. When the name is
+        already in the tree: one plausible same-name person gets the rows; several is a tie, skipped; none plausible creates a person."""
         first = rows[0]
         given, surname = first.get("given", ""), first.get("surname", "")
         pkey = make_key("newperson", norm_name(given, surname), first.get("event_type", ""), (first.get("date_text", "") or "")[:4])
         status = "already"
         person = self.s.get("person", self.index["person"][pkey]) if pkey in self.index["person"] else None
         if person is None:
-            person = self.make_person(given, surname, "", pkey)
-            self.s.commit("person", person)
-            status = "applied"
+            found, cand = self.resolve(given, surname, self.new_person_hint(rows))
+            if found == "tie":
+                for r in rows:
+                    self.cur_row = r
+                    skip("same-name-tie")
+                return "skipped"
+            if found == "one":
+                person = cand
+                self.stats["existing_same_name"] += 1
+                status = "already"
+            else:
+                person = self.make_person(given, surname, "", pkey)
+                self.s.commit("person", person)
+                status = "applied"
         for r in rows:
             if not r.get("event_type") or not r.get("date_text"):
                 continue
             et = self.etype(r["event_type"])
             spec = parse_date(r["date_text"], r.get("precision", ""))
-            if int(et) == self.g.EventType.BIRTH:
+            if et == self.g.EventType.BIRTH:
                 spec = self.birth_spec(spec, any(x.get("event_type") == "Death" for x in rows))
             key = make_key("event", pkey, r["event_type"], r["date_text"], r.get("precision", ""))
             changed = []
             h = self.index["event"].get(key)
             if h:
                 ev = self.s.get("event", h)
-            elif int(et) == self.g.EventType.MARRIAGE:
+            elif et == self.g.EventType.MARRIAGE:
+                continue
+            elif et in (self.g.EventType.BIRTH, self.g.EventType.DEATH) and self.person_events(person, et):
                 continue
             else:
                 ev = self.add_event(person, "person", et, self.make_date(spec), key, self.g.EventRoleType.PRIMARY)
@@ -650,16 +1104,38 @@ def _cluster_key(row):
     return ("n", norm_name(row.get("given", ""), row.get("surname", "")), row.get("event_type", ""), (row.get("date_text", "") or "")[:4])
 
 
+def _priority(row):
+    """Within one person's rows: parents named first (a year then has a parent to land on), parent years last."""
+    kind = row.get("kind", "")
+    if kind in ("father_year", "mother_year"):
+        return 2
+    return 0 if kind in ("father_name", "mother_name") or row.get("relation") in ("father", "mother") and row.get("class") == "new-relative" else 1
+
+
+def _dispatch(engine, row, skip):
+    cls, kind = row["class"], row.get("kind", "")
+    if cls in ("proposal-event", "proposal-correction") or (cls == "manual-gramps" and kind.startswith("fact:")):
+        return engine.do_event(row, skip)
+    if kind in PARENT_KINDS or (cls == "new-relative" and row.get("relation") in ("father", "mother")):
+        return engine.do_parent(row, skip)
+    if cls == "new-relative" or kind in ("manual:new-spouse", "spouse", "child"):
+        return engine.do_relative(row, skip)
+    return engine.do_alias(row, skip)
+
+
 def process(engine, rows):
-    """Groups the rows, runs one transaction per group, returns the counters."""
+    """Groups the rows, runs one transaction per group, then the merges, returns the counters."""
     res = collections.Counter()
     groups = collections.OrderedDict()
+    merges = []
 
     def skip(reason):
         res["skip:" + reason] += 1
+        engine.outcomes.append((engine.cur_row, "skipped: " + reason))
         return "skipped"
 
     for row in rows:
+        engine.cur_row = row
         cls = row.get("class", "")
         if cls not in CLASSES:
             skip("unclassifiable")
@@ -667,15 +1143,23 @@ def process(engine, rows):
             continue
         res["class:" + cls] += 1
         kind = row.get("kind", "")
+        pid = row.get("person_id", "").upper()
         if cls == "noop":
+            engine.outcomes.append((row, "nothing to do"))
             continue
+        if (row.get("relation") == "spouse" or kind in ("spouse", "manual:new-spouse")) and pid and (row.get("given") or row.get("surname")):
+            engine.spouse_names[pid].append((row.get("given", ""), row.get("surname", "")))
         if cls in ("allowlist-add", "allowlist-hold"):
             skip("allowlist")
         elif cls == "manual-gramps":
             if kind == "manual:merge-duplicate-person":
-                skip("merge")
-            elif kind in ("manual:add-alias", "manual:new-spouse"):
-                groups.setdefault(("p", row.get("person_id", "").upper()), []).append(row)
+                merges.append(row)
+            elif kind == "allowlist-conflict":
+                skip("allowlist")
+            elif not pid:
+                skip("unclassifiable" if kind in PARENT_KINDS + ("spouse", "child", "manual:add-alias", "manual:new-spouse") or kind.startswith("fact:") else "manual-other")
+            elif kind in ("manual:add-alias", "manual:new-spouse", "spouse", "child") + PARENT_KINDS or (kind.startswith("fact:") and row.get("event_type") and row.get("date_text")):
+                groups.setdefault(("p", pid), []).append(row)
             else:
                 skip("manual-other")
         elif cls == "new-person-gramps":
@@ -684,31 +1168,38 @@ def process(engine, rows):
                 res["missing:new-person-name"] += 1
             else:
                 groups.setdefault(_cluster_key(row), []).append(row)
-        elif not row.get("person_id"):
+        elif not pid:
             skip("unclassifiable")
         else:
-            groups.setdefault(("p", row["person_id"].upper()), []).append(row)
+            groups.setdefault(("p", pid), []).append(row)
     # a person's planned deaths are known before any birth of theirs is dated
     for key, grp in groups.items():
         if key[0] == "p":
             engine.new_person_events[key[1]] = any(r.get("event_type") in ("Death", "Burial") for r in grp)
-    total = len(groups)
+    total = len(groups) + (1 if merges else 0)
     for n, (key, grp) in enumerate(groups.items(), 1):
         with engine.s.txn("HFY intake apply: group %d of %d" % (n, total)):
             if key[0] == "n":
+                engine.cur_row = grp[0]
                 status = engine.do_new_person(grp, skip)
                 res["row:" + status] += len(grp)
+                if status != "skipped":
+                    engine.outcomes.extend((r, "applied" if status == "applied" else "already applied") for r in grp)
                 continue
-            for row in grp:
-                cls, kind = row["class"], row.get("kind", "")
-                if cls in ("proposal-event", "proposal-correction"):
-                    status = engine.do_event(row, skip)
-                elif cls == "new-relative" or kind == "manual:new-spouse":
-                    status = engine.do_relative(row, skip)
-                else:
-                    status = engine.do_alias(row, skip)
+            for row in sorted(grp, key=_priority):
+                engine.cur_row = row
+                status = _dispatch(engine, row, skip)
                 if status in ("applied", "already"):
                     res["row:" + status] += 1
+                    engine.outcomes.append((row, "applied" if status == "applied" else "already applied"))
+    if merges:
+        with engine.s.txn("HFY intake apply: person merges"):
+            for row in merges:
+                engine.cur_row = row
+                status = engine.do_merge(row, skip)
+                if status in ("applied", "already"):
+                    res["row:" + status] += 1
+                    engine.outcomes.append((row, "applied" if status == "applied" else "already applied"))
     return res
 
 
@@ -722,14 +1213,37 @@ def report(out, mode_apply, rows_n, res, engine):
     for k, label in CREATE_LABELS:
         out("%s %s: %d" % (verb, label, engine.stats[k]))
     out("%s events: %d" % ("edited" if mode_apply else "would edit", engine.stats["edited_events"]))
+    out("%s person merges: %d" % ("performed" if mode_apply else "would perform", engine.stats["merges"]))
     out("dates kept as text only: %d" % engine.stats["text_dates"])
     out("birth dates cut to the year: %d" % engine.stats["birth_year_only"])
-    out("new people whose name is already in the tree (still created, never merged): %d" % engine.stats["new_name_in_tree"])
+    out("new people whose name is in the tree but no same-name person fits (created, never merged): %d" % engine.stats["new_name_in_tree"])
+    out("applied to existing same-name person: %d" % engine.stats["existing_same_name"])
+    out("families created with an unknown parent: %d" % engine.stats["unknown_parent_families"])
     out("rows applied: %d" % res["row:applied"])
     out("rows already applied: %d" % res["row:already"])
     for k, label in SKIP_LABELS:
         out("skipped, %s: %d" % (label, res["skip:" + k]))
     out("skipped, total: %d" % sum(v for k, v in res.items() if k.startswith("skip:")))
+    out("rows with a person id still skipped: %d" % sum(1 for r, a in engine.outcomes if a.startswith("skipped") and r.get("person_id") and not r.get("class", "").startswith("allowlist")))
+    if engine.stats["merges"]:
+        out(REMINDER_MERGE)
+
+
+def inside_repository(path):
+    """True when `path` is the repository or inside it (the report holds ids per plan row and must stay out of Git)."""
+    repo = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+    probe = os.path.realpath(path)
+    return probe == repo or probe.startswith(repo + os.sep)
+
+
+def write_report(path, engine):
+    """A private CSV: plan row, class, kind, the person ids involved and the action. Never a name, date or value."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["plan_row", "class", "kind", "person_id", "related_id", "action"])
+        for row, action in engine.outcomes:
+            w.writerow([row.get("plan_row") or row.get("_n", ""), row.get("class", ""), row.get("kind", ""), row.get("person_id", ""), row.get("related_id", ""), action])
 
 
 def write_backup(db, backup_dir, gramps_user, out):
@@ -775,6 +1289,7 @@ def run(argv, out=print, today=None):
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="count only; the default")
     mode.add_argument("--apply", action="store_true", help="edit the tree")
+    ap.add_argument("--report", help="write a private CSV (plan row, class, kind, person ids, action) here; never inside the repository")
     ap.add_argument("--tag", default=DEFAULT_TAG)
     ap.add_argument("--today", help=argparse.SUPPRESS)
     try:
@@ -783,6 +1298,9 @@ def run(argv, out=print, today=None):
         return EXIT_USAGE if e.code else EXIT_OK
     if args.apply and not args.backup_dir:
         out("refused: --apply needs --backup-dir")
+        return EXIT_USAGE
+    if args.report and inside_repository(args.report):
+        out("refused: the report path is inside the repository")
         return EXIT_USAGE
     try:
         rows = read_plan(args.plan)
@@ -797,6 +1315,8 @@ def run(argv, out=print, today=None):
     if code:
         out("refused: %s" % info)
         return code
+    for i, r in enumerate(rows, 1):
+        r["_n"] = str(i)
     today = today or (datetime.date.fromisoformat(args.today) if args.today else datetime.date.today())
     try:
         g = _gramps()
@@ -817,6 +1337,9 @@ def run(argv, out=print, today=None):
         engine.prepare()
         res = process(engine, rows)
         report(out, args.apply, len(rows), res, engine)
+        if args.report:
+            write_report(args.report, engine)
+            out("report written")
         if args.apply:
             out("next: open Gramps, run Website sync > Check, then Apply. The add-on may hold some items; its status lists them.")
         else:

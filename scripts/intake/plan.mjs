@@ -6,7 +6,7 @@ import { norm } from "./names.mjs";
 import { ID_RE, parseName, cleanRaw } from "./namelayer.mjs";
 
 export const CLASSES = ["noop", "proposal-event", "proposal-correction", "new-relative", "new-person-gramps", "manual-gramps", "allowlist-add"];
-export const PLAN_HEADER = ["plan_row", "review_row", "class", "kind", "person_id", "relation", "event_type", "date_text", "precision", "source_key", "citation_page", "given", "surname", "birth_year", "email", "existing_value", "reason", "flags", "state"];
+export const PLAN_HEADER = ["plan_row", "review_row", "class", "kind", "person_id", "relation", "event_type", "date_text", "precision", "source_key", "citation_page", "given", "surname", "birth_year", "email", "existing_value", "reason", "flags", "state", "related_id", "form_value"];
 // the documented caps (docs/reference/api.md, Editing API changes and Relationship routes)
 export const CAPS = { proposalsPer24h: 50, opsPerSubmission: 50, newObjectsPerSubmission: 10, childrenPerRequest: 10 };
 // conservative per-bundle model: an Event create, a Citation create per source group, and one add on the person's (or family's) event_ref_list; a Source create once per source group
@@ -76,7 +76,7 @@ function sourceGroups(r) {
 }
 const fileOf = (source) => { const s = plain(source); return s.startsWith("facts:") ? s.slice(6, s.lastIndexOf(":")) : ""; };
 
-const base = (r, cls, reason, extra = {}) => ({ review_row: r.row, cls, kind: kindLabel(r.kind), person_id: "", relation: "", event_type: "", date_text: "", precision: "", sg: [], citation_page: "", given: "", surname: "", birth_year: "", email: "", existing_value: "", reason, flags: [], ...extra });
+const base = (r, cls, reason, extra = {}) => ({ review_row: r.row, cls, kind: kindLabel(r.kind), person_id: "", relation: "", event_type: "", date_text: "", precision: "", sg: [], citation_page: "", given: "", surname: "", birth_year: "", email: "", existing_value: "", reason, flags: [], related_id: "", form_value: "", ...extra });
 const noop = (r, reason) => base(r, "noop", reason);
 const manual = (r, reason, extra) => base(r, "manual-gramps", reason, extra);
 
@@ -114,20 +114,21 @@ function classifyForm(r, why) {
     return eventRow(r, anchor, "Birth", tv ? "proposal-correction" : "proposal-event", { year: Number(fv) || null, month: null, day: null, precision: "year" }, { existing_value: tv });
   }
   if (kind === "father_name" || kind === "mother_name") {
-    if (tv) return manual(r, "relative-conflict", { person_id: anchor });
-    return base(r, "new-relative", "", { person_id: anchor, relation: kind === "father_name" ? "father" : "mother", ...relName(r, fv, ["birth-year-not-in-review"]) });
+    const relation = kind === "father_name" ? "father" : "mother";
+    if (tv) return manual(r, "relative-conflict", { person_id: anchor, relation, form_value: fv, ...relName(r, fv) });
+    return base(r, "new-relative", "", { person_id: anchor, relation, ...relName(r, fv, ["birth-year-not-in-review"]) });
   }
-  if (kind === "father_year" || kind === "mother_year") return manual(r, "relative-id-unknown", { person_id: anchor });
+  if (kind === "father_year" || kind === "mother_year") return manual(r, "relative-id-unknown", { person_id: anchor, relation: kind === "father_year" ? "father" : "mother", form_value: fv });
   if (kind === "spouse") {
     if (why.has("alias:married-name")) return noop(r, "married-name");
-    if (tv) return manual(r, "spouse-conflict", { person_id: anchor });
-    if (why.has("spouse:in-tree-unlinked")) return manual(r, "spouse-in-tree-unlinked", { person_id: anchor });
+    if (tv) return manual(r, "spouse-conflict", { person_id: anchor, relation: "spouse", form_value: fv, ...relName(r, fv) });
+    if (why.has("spouse:in-tree-unlinked")) return manual(r, "spouse-in-tree-unlinked", { person_id: anchor, relation: "spouse", form_value: fv, ...relName(r, fv) });
     return base(r, "new-relative", "", { person_id: anchor, relation: "spouse", ...relName(r, fv, ["birth-year-not-in-review"]) });
   }
   if (kind === "child") {
     const fy = /\((\d{4})\)\s*$/.exec(fv)?.[1] ?? "", ty = /\((\d{4})\)\s*$/.exec(tv)?.[1] ?? "";
     if (!tv) return base(r, "new-relative", "", { person_id: anchor, relation: "child", ...relName(r, fv, [], { birth_year: fy }) });
-    return manual(r, fy && !ty ? "child-adds-birth-year" : "child-year-conflict", { person_id: anchor });
+    return manual(r, fy && !ty ? "child-adds-birth-year" : "child-year-conflict", { person_id: anchor, relation: "child", form_value: fv, ...relName(r, fv, [], { birth_year: fy }) });
   }
   return manual(r, "unclassified", { person_id: anchor });
 }
@@ -160,6 +161,22 @@ function newPerson(r) {
   return base(r, "new-person-gramps", "", { ...cols, given: nm.given, surname: nm.surname, event_type: type, date_text: f.date.trim(), precision, flags });
 }
 
+/** The Gramps event type of an event token that the plan does not propose to the web (residence, census, baptism, ...). Anything else is "Other". */
+export function otherEventType(event) {
+  const ev = norm(event);
+  const table = [[/baptis/, "Baptism"], [/christen/, "Christening"], [/census/, "Census"], [/resid|lived|living/, "Residence"], [/militar|army|navy|served|service/, "Military"],
+    [/occupation|employ|worked|job/, "Occupation"], [/cremat/, "Cremation"], [/probate|will/, "Probate"], [/obit/, "Obituary"], [/funeral/, "Funeral"], [/buri|interred|interment/, "Burial"]];
+  for (const [re, t] of table) if (re.test(ev)) return t;
+  return "Other";
+}
+/** A fact row whose event type the web plan does not cover: still a manual row, but with the person, event type and date, so the local apply step can add it. */
+function unplannedEvent(r, person, f, pf) {
+  const nm = nameParts(f.person), type = otherEventType(f.event), pd = plannedDate(pf.date, type), sg = sourceGroups(r);
+  const who = { person_id: person, given: nm.given, surname: nm.surname, event_type: type };
+  if (pd.reason) return manual(r, "event-type-unplanned", who);
+  return manual(r, "event-type-unplanned", { ...who, date_text: f.date.trim() || pd.text, precision: pd.precision, sg, flags: pd.flags, citation_page: sourcePages(r, sg) });
+}
+
 function classifyFactRow(r, why) {
   const status = plain(r.kind).slice(5), cid = ids(r.candidate_id), tv = plain(r.tree_value).trim();
   if (status === "new-person") return newPerson(r);
@@ -173,7 +190,7 @@ function classifyFactRow(r, why) {
   if (!f) return manual(r, "value-unparsed", { person_id: person });
   const pf = parseFactDate({ event: f.event, date_text: f.date, person_as_written: f.person, note: "" });
   const type = eventTypeOf(f.event, pf);
-  if (!type) return manual(r, "event-type-unplanned", { person_id: person });
+  if (!type) return unplannedEvent(r, person, f, pf);
   const nm = nameParts(f.person), who = { given: nm.given, surname: nm.surname };
   const stone = why.has("headstone:supersedes") || why.has("headstone:supersedes-tree");
   if (status === "conflict" || (stone && tv)) {
@@ -234,7 +251,10 @@ export function buildPlan(records, invitees) {
     if (src === "manual") {
       const kl = kindLabel(r.kind), named = (kl === "manual:new-spouse" || kl === "manual:add-alias") && plain(r.form_value).trim();
       const nm = named ? nameParts(r.form_value) : EMPTY_NAME;
-      return manual(r, kl.startsWith("manual:") ? kl : "manual:other", { person_id: ids(r.candidate_id)[0] ?? "", given: nm.given, surname: nm.surname, flags: nm.flags });
+      const cid = ids(r.candidate_id);
+      // an alias written as one word is a surname (the name layer calls a lone word a given name)
+      const alias = kl === "manual:add-alias" && !nm.surname && nm.given ? { given: "", surname: nm.given } : { given: nm.given, surname: nm.surname };
+      return manual(r, kl.startsWith("manual:") ? kl : "manual:other", { person_id: cid[0] ?? "", related_id: cid[1] ?? "", ...alias, flags: nm.flags, form_value: kl === "manual:merge-duplicate-person" ? "" : plain(r.form_value).trim() });
     }
     return manual(r, "unclassified");
   });
@@ -308,5 +328,5 @@ export function buildPlan(records, invitees) {
 
 /** The plan rows as CSV cells, numbered. The state column is always "planned": nothing here has been submitted. */
 export function planCsvRows(rows) {
-  return [PLAN_HEADER, ...rows.map((x, i) => [i + 1, x.review_row, x.cls, x.kind, x.person_id, x.relation, x.event_type, x.date_text, x.precision, (x.sg || []).join(";"), x.citation_page, x.given, x.surname, x.birth_year, x.email, x.existing_value, x.reason, [...new Set(x.flags)].join("+"), "planned"])];
+  return [PLAN_HEADER, ...rows.map((x, i) => [i + 1, x.review_row, x.cls, x.kind, x.person_id, x.relation, x.event_type, x.date_text, x.precision, (x.sg || []).join(";"), x.citation_page, x.given, x.surname, x.birth_year, x.email, x.existing_value, x.reason, [...new Set(x.flags)].join("+"), "planned", x.related_id || "", x.form_value || ""])];
 }
