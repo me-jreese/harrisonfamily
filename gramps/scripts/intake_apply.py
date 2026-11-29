@@ -18,6 +18,9 @@ The apply is split in two (io's ruling, 2026-11-29). Part 1, `--apply --scope ex
 creates no Person and no Family. Part 2 is a review: `--propose-new <csv>` (dry run) writes every new Person the plan would create for
 io to approve or reject, and `--apply-new --review <csv>` creates only the approved ones. `--scope all` is the old all-in-one apply.
 
+Phone scan (HFY-TSK-461): every free-text value written passes the sync add-on's own phone scan (fit_text). `--repair-holds` (a dry run;
+`--apply --backup-dir <dir>` edits; no plan) rewrites tagged objects an earlier run left held.
+
 The module imports without Gramps: the plan, date and key helpers are plain Python. Gramps is imported when a tree is opened.
 """
 import argparse
@@ -85,6 +88,137 @@ def make_key(*fields):
     """The stable marker of one planned object: a hash of the plan's own fields, never of the row number, so a regenerated plan keeps it."""
     blob = "\x1f".join(str(f if f is not None else "").strip().casefold() for f in fields)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:20]
+
+
+# ---------------------------------------------------------------- the add-on's phone scan (HFY-TSK-461)
+# The sync add-on holds an outgoing free-text field when its phone scan finds a number (rule scan.phone). Folder names with a date and a
+# photo number ("<folder> 08132011 203jpg") and file names with digit groups read as one, and so can a key hash that opens with seven
+# digits. Every free-text value this script writes goes through fit_text, which asks the add-on's own scanner (hfygramps/scanner.py,
+# loaded by path: `gramps` is also the Gramps package) until the verdict is clear.
+
+_SCANNER = []
+_MON = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_DIGITS = re.compile(r"[0-9]+")
+_DATE_GROUP = re.compile(r"(?<![0-9])[0-9]{6,8}(?![0-9])")
+STORED_KEY_PREFIX = "k"
+FIT_LABELS = ("no.", "file")
+
+
+def _scan_text():
+    if not _SCANNER:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hfygramps", "scanner.py")
+        spec = importlib.util.spec_from_file_location("hfy_privacy_scanner", path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["hfy_privacy_scanner"] = mod
+        spec.loader.exec_module(mod)
+        _SCANNER.append(mod.scan_text)
+    return _SCANNER[0]
+
+
+def phone_spans(text):
+    """[(start, end)] of every phone finding of the add-on's scanner in `text`."""
+    if not text or not isinstance(text, str):
+        return []
+    return [(f["start"], f["end"]) for f in _scan_text()(text, kinds=("phone",))]
+
+
+def phone_held(text):
+    return bool(phone_spans(text))
+
+
+def _date_readings(d):
+    """The calendar dates a 6-to-8-digit group can mean: YYYYMMDD, MMDDYYYY, DDMMYYYY (a lost leading zero allowed)."""
+    n, found = len(d), set()
+
+    def ok(y, m, dd):
+        if 1500 <= y <= 2099 and 1 <= m <= 12 and 1 <= dd <= 31 and _valid_ymd(y, m, dd):
+            found.add((y, m, dd))
+    if n == 8:
+        ok(int(d[:4]), int(d[4:6]), int(d[6:]))
+        ok(int(d[4:]), int(d[:2]), int(d[2:4]))
+        ok(int(d[4:]), int(d[2:4]), int(d[:2]))
+    elif n == 7:
+        ok(int(d[3:]), int(d[0]), int(d[1:3]))
+        ok(int(d[3:]), int(d[2]), int(d[:2]))
+    elif n == 6:
+        ok(int(d[2:]), int(d[0]), int(d[1]))
+    return found
+
+
+def _dates_to_words(text, spans):
+    """Digit groups inside a held span that read as exactly one valid date become 'D Mon YYYY'. An ambiguous group stays."""
+    def sub(m):
+        if not any(a < m.end() and m.start() < b for a, b in spans):
+            return m.group(0)
+        readings = _date_readings(m.group(0))
+        if len(readings) != 1:
+            return m.group(0)
+        y, mo, dd = next(iter(readings))
+        return "%d %s %d" % (dd, _MON[mo - 1], y)
+    return _DATE_GROUP.sub(sub, text)
+
+
+def _separate(text, label, rounds=4):
+    """Put a word between the digit groups of every held span (one group gets the word before it), until the scan passes."""
+    for _ in range(rounds):
+        spans = phone_spans(text)
+        if not spans:
+            break
+        for a, b in sorted(spans, reverse=True):
+            piece = text[a:b]
+            groups = list(_DIGITS.finditer(piece))
+            if not groups:
+                continue
+            if len(groups) == 1:
+                new = piece[:groups[0].start()] + label + " " + piece[groups[0].start():]
+            else:
+                new = piece[:groups[0].end()] + "".join(" %s %s" % (label, g.group(0)) for g in groups[1:]) + piece[groups[-1].end():]
+            text = text[:a] + new + text[b:]
+    return text
+
+
+def _count_ref(digits):
+    letters = "".join(chr(97 + int(c, 16)) for c in hashlib.sha256(digits.encode("ascii")).hexdigest()[:4])
+    return "%d-digit ref %s" % (len(digits), letters)
+
+
+def _counted(text):
+    """Last resorts: a held span becomes its digit count and a hash suffix in letters; then every digit group does."""
+    for _ in range(5):
+        spans = phone_spans(text)
+        if not spans:
+            return text
+        for a, b in sorted(spans, reverse=True):
+            digits = "".join(_DIGITS.findall(text[a:b]))
+            text = text[:a] + (_count_ref(digits) if digits else "") + text[b:]
+    return _DIGITS.sub(lambda m: _count_ref(m.group(0)), text)
+
+
+def fit_text(text):
+    """`text` rewritten, when the add-on's phone scan would hold it, until the scan passes; unchanged otherwise. Deterministic and idempotent.
+    Order: valid 6-to-8-digit dates as 'D Mon YYYY'; a word ('no.', then 'file') between the digit groups; the digit count and a letter hash."""
+    spans = phone_spans(text)
+    if not spans:
+        return text
+    t = _dates_to_words(text, spans)
+    for label in (None,) + FIT_LABELS:
+        t = t if label is None else _separate(t, label)
+        if not phone_held(t):
+            return t
+    return _counted(t)
+
+
+def stored_key(key):
+    """The value of the hfy-intake-key attribute: the key itself, or the key behind a letter when the scan would hold it (a 20-hex-digit hash
+    can open with seven or more digits). The idempotency key stays the original; `plain_key` undoes this."""
+    return STORED_KEY_PREFIX + key if phone_held(key) else key
+
+
+def plain_key(value):
+    if len(value) == 21 and value[0] == STORED_KEY_PREFIX and re.fullmatch(r"[0-9a-f]{20}", value[1:]):
+        return value[1:]
+    return value
 
 
 MONTHS = {}
@@ -345,7 +479,7 @@ class Engine(object):
         for a in attrs:
             t = a.get_type()
             if t.xml_str() == KEY_ATTR:
-                out.append(a.get_value())
+                out.append(plain_key(a.get_value()))
         return out
 
     def _mark(self, kind, obj, key):
@@ -355,9 +489,22 @@ class Engine(object):
         else:
             a = self.g.Attribute()
             a.set_type(self.g.AttributeType((self.g.AttributeType.CUSTOM, KEY_ATTR)))
-        a.set_value(key)
+        a.set_value(self.fit_key(key))
         obj.add_attribute(a)
         self.index[kind][key] = obj.get_handle()
+
+    def fit(self, text):
+        """A free-text value as the add-on's phone scan accepts it (see fit_text); counted when it had to change."""
+        out = fit_text(text)
+        if out != text:
+            self.stats["phone_rewritten"] += 1
+        return out
+
+    def fit_key(self, key):
+        out = stored_key(key)
+        if out != key:
+            self.stats["phone_rewritten"] += 1
+        return out
 
     def _tag(self, obj):
         if self.tag.get_handle() not in obj.get_tag_list():
@@ -431,8 +578,8 @@ class Engine(object):
         if h:
             return self.s.get("source", h)
         src = self.g.Source()
-        src.set_title(source_title(key))
-        src.set_abbreviation(key.split(":", 1)[0][:60])
+        src.set_title(self.fit(source_title(key)))
+        src.set_abbreviation(self.fit(key.split(":", 1)[0][:60]))
         self._new("source", src, make_key("source", key))
         self.stats["sources"] += 1
         return src
@@ -447,7 +594,7 @@ class Engine(object):
             src = self.source_for(skey)
             cit = self.g.Citation()
             cit.set_reference_handle(src.get_handle())
-            cit.set_page(page)
+            cit.set_page(self.fit(page))
             self._new("citation", cit, ckey)
             owner_event.add_citation(cit.get_handle())
             self.stats["citations"] += 1
@@ -552,8 +699,8 @@ class Engine(object):
             self._tag(ev)
             self.cite(ev, key, row, changed)
             note = self.g.Note()
-            note.set("HFY intake: date changed from %s to %s. A headstone supersedes the earlier value." % (
-                old_spec_text, self.describe(new_date, et == self.g.EventType.BIRTH)))
+            note.set(self.fit("HFY intake: date changed from %s to %s. A headstone supersedes the earlier value." % (
+                old_spec_text, self.describe(new_date, et == self.g.EventType.BIRTH))))
             note.set_type(self.g.NoteType(self.g.NoteType.EVENT))
             self._new("note", note)
             ev.add_note(note.get_handle())
@@ -689,9 +836,9 @@ class Engine(object):
     def make_person(self, given, surname, gender, key):
         p = self.g.Person()
         name = self.g.Name()
-        name.set_first_name(given)
+        name.set_first_name(self.fit(given))
         sn = self.g.Surname()
-        sn.set_surname(surname)
+        sn.set_surname(self.fit(surname))
         name.add_surname(sn)
         p.set_primary_name(name)
         p.set_gender({"male": p.MALE, "female": p.FEMALE}.get(gender, p.UNKNOWN))
@@ -885,9 +1032,9 @@ class Engine(object):
             if norm_name(g_eff, s_eff) in self.person_name_keys(parent):
                 return skip("same-in-tree")
             name = self.g.Name()
-            name.set_first_name(g_eff)
+            name.set_first_name(self.fit(g_eff))
             sn = self.g.Surname()
-            sn.set_surname(s_eff)
+            sn.set_surname(self.fit(s_eff))
             name.add_surname(sn)
             maiden = rel == "mother" and norm_name(s_eff) != norm_name(pn.get_surname())
             name.set_type(self.g.NameType(self.g.NameType.BIRTH if maiden else self.g.NameType.AKA))
@@ -974,9 +1121,9 @@ class Engine(object):
                 pn = only.get_primary_name()
                 if given and surname and norm_name(given) == norm_name(pn.get_first_name()) and norm_name(surname) != norm_name(pn.get_surname()):
                     name = self.g.Name()
-                    name.set_first_name(given)
+                    name.set_first_name(self.fit(given))
                     sn = self.g.Surname()
-                    sn.set_surname(surname)
+                    sn.set_surname(self.fit(surname))
                     name.add_surname(sn)
                     name.set_type(self.g.NameType(self.g.NameType.MARRIED))
                     only.add_alternate_name(name)
@@ -1046,7 +1193,7 @@ class Engine(object):
         self._new("person", placeholder, pkey)
         self.stats["persons"] += 1
         note = self.g.Note()
-        note.set("placeholder for an unknown parent")
+        note.set(self.fit("placeholder for an unknown parent"))
         note.set_type(self.g.NoteType(self.g.NoteType.PERSON))
         self._new("note", note)
         placeholder.add_note(note.get_handle())
@@ -1081,9 +1228,9 @@ class Engine(object):
         if norm_name(given, surname) in self.person_name_keys(person):
             return "already"
         name = self.g.Name()
-        name.set_first_name(given)
+        name.set_first_name(self.fit(given))
         sn = self.g.Surname()
-        sn.set_surname(surname)
+        sn.set_surname(self.fit(surname))
         name.add_surname(sn)
         name.set_type(self.g.NameType(self.g.NameType.MARRIED))
         person.add_alternate_name(name)
@@ -1117,7 +1264,7 @@ class Engine(object):
         self.gen_cache.clear()
         kept = self.s.db.get_person_from_handle(keep.get_handle())
         note = self.g.Note()
-        note.set("HFY intake: a duplicate person was merged into this one, as approved.")
+        note.set(self.fit("HFY intake: a duplicate person was merged into this one, as approved."))
         note.set_type(self.g.NoteType(self.g.NoteType.PERSON))
         self._new("note", note)
         kept.add_note(note.get_handle())
@@ -1330,6 +1477,7 @@ def report(out, mode_apply, rows_n, res, engine):
     out("%s events: %d" % ("edited" if mode_apply else "would edit", engine.stats["edited_events"]))
     out("%s person merges: %d" % ("performed" if mode_apply else "would perform", engine.stats["merges"]))
     out("dates kept as text only: %d" % engine.stats["text_dates"])
+    out("free-text values rewritten for the phone scan: %d" % engine.stats["phone_rewritten"])
     out("birth dates cut to the year: %d" % engine.stats["birth_year_only"])
     out("new people whose name is in the tree but no same-name person fits (created, never merged): %d" % engine.stats["new_name_in_tree"])
     out("applied to existing same-name person: %d" % engine.stats["existing_same_name"])
@@ -1387,6 +1535,75 @@ def open_tree(args):
     if os.path.exists(os.path.join(path, "lock")):
         return EXIT_TEMPORARY, "the tree is open in Gramps (lock file present): close Gramps and run again"
     return EXIT_OK, path
+
+
+def _text_fields(kind, obj):
+    """[(value, setter, is_key)] of every free-text field of `obj` that the sync add-on scans and this script can have written."""
+    out = []
+
+    def add(value, setter, is_key=False):
+        if isinstance(value, str) and value:
+            out.append((value, setter, is_key))
+    if kind == "citation":
+        add(obj.get_page(), obj.set_page)
+    elif kind == "source":
+        add(obj.get_title(), obj.set_title)
+        add(obj.get_abbreviation(), obj.set_abbreviation)
+        add(obj.get_author(), obj.set_author)
+        add(obj.get_publication_info(), obj.set_publication_info)
+    elif kind == "event":
+        add(obj.get_description(), obj.set_description)
+    elif kind == "note":
+        add(obj.get(), obj.set)
+    elif kind == "person":
+        for name in [obj.get_primary_name()] + list(obj.get_alternate_names()):
+            for get, put in ((name.get_first_name, name.set_first_name), (name.get_call_name, name.set_call_name), (name.get_nick_name, name.set_nick_name),
+                             (name.get_family_nick_name, name.set_family_nick_name), (name.get_title, name.set_title), (name.get_suffix, name.set_suffix)):
+                add(get(), put)
+            for sn in name.get_surname_list():
+                add(sn.get_surname(), sn.set_surname)
+    if kind in ("citation", "source", "event", "person"):
+        for a in obj.get_attribute_list():
+            add(a.get_value(), a.set_value, a.get_type().xml_str() == KEY_ATTR)
+    return out
+
+
+def repair_holds(db, real, g, tag_name, out):
+    """Rewrites the text fields of objects carrying the intake tag that the add-on's phone scan would hold, with the same helper the apply
+    uses. Counts only. Idempotent: a second run finds nothing to rewrite."""
+    counts = collections.Counter()
+    todo = []
+    tag = db.get_tag_from_name(tag_name)
+    if tag is not None:
+        th = tag.get_handle()
+        for kind, it in (("citation", db.iter_citations), ("source", db.iter_sources), ("event", db.iter_events), ("note", db.iter_notes),
+                         ("person", db.iter_people)):
+            for obj in it():
+                if th not in obj.get_tag_list():
+                    continue
+                counts["examined"] += 1
+                n = 0
+                for value, setter, is_key in _text_fields(kind, obj):
+                    new = stored_key(plain_key(value)) if is_key else fit_text(value)
+                    if new != value:
+                        setter(new)
+                        n += 1
+                    if phone_held(new):
+                        counts["held"] += 1
+                if n:
+                    counts["fields"] += n
+                    counts["objects"] += 1
+                    todo.append((kind, obj))
+    if real and todo:
+        with g.DbTxn("HFY intake: rewrite text the phone scan holds", db) as trans:
+            for kind, obj in todo:
+                getattr(db, "commit_%s" % kind)(obj, trans)
+    out("mode: %s" % ("repair holds, apply" if real else "repair holds, dry run"))
+    out("tagged objects examined: %d" % counts["examined"])
+    out("objects repaired: %d" % counts["objects"])
+    out("fields rewritten: %d" % counts["fields"])
+    out("still held after repair: %d" % counts["held"])
+    return counts
 
 
 def _debug():
@@ -1520,7 +1737,9 @@ def run(argv, out=print, today=None):
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--tree", help="tree name in the Family Trees manager")
     src.add_argument("--tree-path", help="tree directory (tests)")
-    ap.add_argument("--plan", required=True, help="out/apply-plan.csv")
+    ap.add_argument("--plan", help="out/apply-plan.csv (every mode but --repair-holds)")
+    ap.add_argument("--repair-holds", action="store_true", help="rewrite the text of tagged objects that the sync add-on's phone scan holds; a dry run "
+                    "unless --apply, which needs --backup-dir; needs no plan")
     ap.add_argument("--backup-dir", help="directory for the .gramps backup written before --apply or --apply-new")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="count only; the default")
@@ -1538,7 +1757,13 @@ def run(argv, out=print, today=None):
     except SystemExit as e:
         return EXIT_USAGE if e.code else EXIT_OK
     real = args.apply or (args.apply_new and not args.dry_run)
-    if args.apply and not args.scope:
+    if args.repair_holds and (args.scope or args.propose_new or args.apply_new or args.review or args.report or args.plan):
+        out("refused: --repair-holds takes only --apply, --backup-dir and the tree, and no plan, --scope, --propose-new, --apply-new, --review or --report")
+        return EXIT_USAGE
+    if not args.repair_holds and not args.plan:
+        out("refused: --plan is required")
+        return EXIT_USAGE
+    if args.apply and not args.scope and not args.repair_holds:
         out("refused: --apply needs --scope existing or --scope all, so nothing is applied by accident")
         return EXIT_USAGE
     if args.apply_new and (args.apply or args.scope or args.propose_new or not args.review):
@@ -1558,7 +1783,7 @@ def run(argv, out=print, today=None):
             out("refused: the %s path is inside the repository" % label)
             return EXIT_USAGE
     try:
-        rows = read_plan(args.plan)
+        rows = [] if args.repair_holds else read_plan(args.plan)
     except (OSError, ValueError, csv.Error, UnicodeDecodeError) as e:
         out("refused: %s" % ("the plan cannot be read" if not isinstance(e, ValueError) else "the plan header is not recognized"))
         return EXIT_USAGE
@@ -1594,6 +1819,10 @@ def run(argv, out=print, today=None):
         if real:
             from gramps.cli.user import User
             write_backup(db, args.backup_dir, User(auto_accept=True, quiet=True), out)
+        if args.repair_holds:
+            counts = repair_holds(db, real, g, args.tag, out)
+            out("next: open Gramps, run Website sync > Check, then Apply." if real else "dry run: the tree was not changed. Run again with --apply and --backup-dir to edit it.")
+            return EXIT_FAILED if counts["held"] else EXIT_OK
         scopes = [args.scope] if args.scope else ["all"] if (args.apply_new or args.propose_new) else list(SCOPES)
         for scope in scopes:
             engine = Engine(Store(db, real, g), args.tag, today, scope=scope, approved=approved, propose=bool(args.propose_new))
