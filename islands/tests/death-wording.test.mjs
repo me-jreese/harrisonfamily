@@ -129,7 +129,7 @@ test("table: person state x search line, tree label, lifelines table", async () 
   assert.equal(f.living, false, "not in the living filter");
   assert.equal(f.lifespan, "born 1920 \u00b7 died, year unknown");
   const dead = mapPerson({ grampsId: "I8", displayName: "Old Example", isLiving: false, lifespanSummary: "1900 - 1970" }).fields;
-  assert.equal(dead.lifespan, "1900 to 1970");
+  assert.equal(dead.lifespan, "1900 \u2013 1970");
   assert.doesNotMatch(row("I4").lifespan, STATUS_WORDS);
 });
 

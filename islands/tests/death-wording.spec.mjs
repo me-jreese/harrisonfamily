@@ -66,13 +66,14 @@ for (const [name, viewport] of VIEWPORTS) {
       const lifeLine = (id) => page.goto(`/person/?id=${id}`, { waitUntil: "domcontentloaded" });
       await lifeLine(LIVING);
       await expect(hero(page).locator('[data-ld="line"]')).toHaveText("born 1983");
-      await expect(hero(page).locator(".person-lifespan")).toHaveText("1983 · living");
-      await expect(hero(page).getByRole("link", { name: "help fill in" })).toHaveAttribute("href", "/me/dates/");
+      await expect(hero(page).locator(".person-lifespan")).toHaveText("born 1983 · living");
+      await expect(hero(page).getByRole("link", { name: "help fill in" })).toHaveCount(0);
       expect(await hero(page).innerText()).not.toMatch(DEATH_WORDS);
       await noSideways(page);
       await lifeLine(UNKNOWN);
-      await expect(hero(page).locator('[data-ld="line"]')).toHaveText("born 1920 · status unknown");
-      await expect(hero(page).locator(".person-lifespan")).toContainText("born 1920 · status unknown");
+      await expect(hero(page).locator('[data-ld="line"]')).toHaveText("born 1920");
+      await expect(hero(page).locator(".person-lifespan")).toHaveText("born 1920");
+      expect(await hero(page).innerText()).not.toMatch(/living|status unknown|help fill in/);
       expect(await hero(page).innerText()).not.toMatch(DEATH_WORDS);
       await lifeLine(MARKED);
       await expect(hero(page).locator('[data-ld="line"]')).toHaveText("born 1920 · died, year unknown");
@@ -88,8 +89,8 @@ for (const [name, viewport] of VIEWPORTS) {
     test("search lines and the tree label: no death word for a living or unknown person; the deceased mark and a death date read their copy", async ({ page }) => {
       const seen = await stub(page);
       await page.goto("/search/?q=Example&hfy_flags=searchV2", { waitUntil: "domcontentloaded" });
-      await expect(meta(page, "Living Example")).toHaveText("b. 1983 · living");
-      await expect(meta(page, "Unknown Example")).toHaveText("born 1920 · status unknown");
+      await expect(meta(page, "Living Example")).toHaveText("born 1983 · living");
+      await expect(meta(page, "Unknown Example")).toHaveText("born 1920");
       await expect(meta(page, "Marked Example")).toHaveText("born 1920 · died, year unknown");
       await expect(meta(page, "Gone Example")).toHaveText("1900 – 1970");
       for (const who of ["Living Example", "Unknown Example"]) expect(await meta(page, who).innerText()).not.toMatch(DEATH_WORDS);
@@ -101,7 +102,8 @@ for (const [name, viewport] of VIEWPORTS) {
       await expect(dim).toContainText("born 1983");
       expect(await dim.innerText()).not.toMatch(DEATH_WORDS);
       await page.goto(`/tree/?focus=${UNKNOWN}`, { waitUntil: "domcontentloaded" });
-      await expect(dim).toContainText("born 1920 · status unknown");
+      await expect(dim).toContainText("born 1920");
+      await expect(dim).not.toContainText(/living|status unknown/);
       await page.goto(`/tree/?focus=${MARKED}`, { waitUntil: "domcontentloaded" });
       await expect(dim).toContainText("born 1920 · died, year unknown");
       await page.goto(`/tree/?focus=${DEATH}`, { waitUntil: "domcontentloaded" });
@@ -109,15 +111,15 @@ for (const [name, viewport] of VIEWPORTS) {
       await noSideways(page);
     });
 
-    test("flag off: today's words and no request", async ({ page }) => {
+    test("flag off: no marks are read, so no 'living' and no death word, and no request", async ({ page }) => {
       const seen = await stub(page, { on: false, admin: true });
       await page.goto(`/person/?id=${LIVING}`, { waitUntil: "domcontentloaded" });
-      await expect(hero(page).locator('[data-ld="line"]')).toHaveText("born 1983 · date of death unknown");
-      await expect(hero(page).locator(".person-lifespan")).toHaveText("1983 · living");
+      await expect(hero(page).locator('[data-ld="line"]')).toHaveText("born 1983");
+      await expect(hero(page).locator(".person-lifespan")).toHaveText("born 1983");
       await hero(page).locator('[data-ld="open"]').click();
       await expect(page.locator('[data-ld="marks"]')).toHaveCount(0);
       await page.goto(`/person/?id=${MARKED}`, { waitUntil: "domcontentloaded" });
-      await expect(hero(page).locator(".person-lifespan")).toHaveText("1920 · living");
+      await expect(hero(page).locator(".person-lifespan")).toHaveText("born 1920");
       expect(seen.lifeState).toBe(0);
     });
 
@@ -146,7 +148,7 @@ for (const [name, viewport] of VIEWPORTS) {
       await living.check();
       await expect(marks.locator('[data-ld="mark-status"]')).toHaveText("saved.");
       expect(seen.marks).toEqual([{ person: UNKNOWN, state: "living" }]);
-      await expect(hero(page).locator(".person-lifespan")).toHaveText("1920 · living");
+      await expect(hero(page).locator(".person-lifespan")).toHaveText("born 1920 · living");
       await expect(hero(page).locator('[data-ld="line"]')).toHaveText("born 1920");
       // exclusive: ticking deceased unticks living at once
       await deceased.check();
@@ -155,12 +157,12 @@ for (const [name, viewport] of VIEWPORTS) {
       expect(seen.marks[1]).toEqual({ person: UNKNOWN, state: "deceased" });
       await expect(hero(page).locator(".person-lifespan")).toHaveText("born 1920 · died, year unknown");
       await expect(hero(page).locator('[data-ld="line"]')).toHaveText("born 1920 · died, year unknown");
-      // unticking the active one sends "none"; the person is back to status unknown
+      // unticking the active one sends "none"; the person is back to no mark
       await deceased.uncheck();
       await expect(marks.locator('[data-ld="mark-status"]')).toHaveText("saved.");
       expect(seen.marks[2]).toEqual({ person: UNKNOWN, state: "none" });
       await expect(deceased).not.toBeChecked();
-      await expect(hero(page).locator(".person-lifespan")).toContainText("born 1920 · status unknown");
+      await expect(hero(page).locator(".person-lifespan")).toHaveText("born 1920");
       // keyboard
       await living.focus();
       await page.keyboard.press("Space");

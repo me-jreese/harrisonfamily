@@ -8,7 +8,7 @@
   const ASSET_V = {
     "islands": {
       "about-cta": {
-        "js": "5a33acf6",
+        "js": "19668409",
         "css": "ed5ea877"
       },
       "access-requests": {
@@ -28,11 +28,11 @@
         "css": "b2ecf4e0"
       },
       "editor": {
-        "js": "68e59505",
+        "js": "889a16e0",
         "css": "4cd750ae"
       },
       "family": {
-        "js": "b1679b11",
+        "js": "911e27cf",
         "css": "e52fd206"
       },
       "family-entry": {
@@ -72,7 +72,7 @@
         "css": "a475a3dd"
       },
       "media-browser": {
-        "js": "05249fd6",
+        "js": "8a155793",
         "css": "fbd55387"
       },
       "media-carousel": {
@@ -88,7 +88,7 @@
         "css": "3d97e51e"
       },
       "notifications": {
-        "js": "888c2928",
+        "js": "8a0c9c8b",
         "css": "be703fb4"
       },
       "onthisday": {
@@ -96,11 +96,11 @@
         "css": "65c4c96f"
       },
       "person": {
-        "js": "23a25c2e",
+        "js": "526c2597",
         "css": "bd2a5788"
       },
       "person-add-photo": {
-        "js": "d3b55aee",
+        "js": "4f8375cd",
         "css": "5ff12110"
       },
       "person-links": {
@@ -108,11 +108,11 @@
         "css": "fcacbc39"
       },
       "person-portrait": {
-        "js": "37095d18",
+        "js": "ea94cb78",
         "css": "c1478e55"
       },
       "photo-tag-edit": {
-        "js": "8ccd94c8",
+        "js": "3901ce9d",
         "css": "c936efa8"
       },
       "photo-tags": {
@@ -120,7 +120,7 @@
         "css": "b4b1459b"
       },
       "posts": {
-        "js": "3f1c9f01",
+        "js": "4f18005e",
         "css": "105346a6"
       },
       "record-moderation": {
@@ -128,11 +128,11 @@
         "css": "5b548e69"
       },
       "review": {
-        "js": "2ce55edd",
+        "js": "fae2853d",
         "css": "9545b73d"
       },
       "search": {
-        "js": "b08f9537",
+        "js": "69cad029",
         "css": "9e007813"
       },
       "settings": {
@@ -140,7 +140,7 @@
         "css": "be4f0b90"
       },
       "shell": {
-        "js": "9d024f1d",
+        "js": "ddc13899",
         "css": "6aa10a05"
       },
       "timeline": {
@@ -154,7 +154,7 @@
     },
     "theme": "122efaf5",
     "manifest": "c0f9b5fc",
-    "sw": "5fa6ca29"
+    "sw": "d15e1cdb"
   };
   /* hfy-asset-versions:end */
   // path + "?v=" + version; the bare path when the version is unknown (an unstamped checkout), exactly the pre-versioning URL.

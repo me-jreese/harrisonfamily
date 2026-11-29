@@ -84,7 +84,7 @@ export function mapPerson(raw) {
       life_deceased: deceasedMark,
       has_photo: Boolean(raw.primaryPhoto),
       has_birth_year: typeof raw.birthYear === "number" || birthYearOf(raw.lifespanSummary) !== null,
-      lifespan: yearsLine({ birthYear: birthYearOf(raw.lifespanSummary), deathYear: living ? null : deathOnly(raw.lifespanSummary) ? years[0] ?? null : years.length > 1 ? years[years.length - 1] : null, markedLiving: livingMark && !deceasedMark, markedDeceased: deceasedMark }),
+      lifespan: yearsLine({ birthYear: birthYearOf(raw.lifespanSummary), deathYear: living ? null : deathOnly(raw.lifespanSummary) ? years[0] ?? null : years.length > 1 ? years[years.length - 1] : null, markedLiving: livingMark && !deceasedMark, markedDeceased: deceasedMark, range: "\u2013" }),
       photo: raw.primaryPhoto || ""
     }
   };
