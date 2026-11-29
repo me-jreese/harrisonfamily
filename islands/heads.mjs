@@ -53,6 +53,10 @@ export const PAGES = [
   "me/requests/index.html",
   // the moderation queue page (moderationV1, HFY-TSK-192)
   "me/moderation/index.html",
+  // the admin bulk-edit pages: the chooser and its two paste-list pages (lifeStateV1, HFY-TSK-446)
+  "me/bulk-edit/index.html",
+  "me/bulk-edit/deceased/index.html",
+  "me/bulk-edit/living/index.html",
   // the admin sync status page (syncStatusV1, HFY-TSK-279)
   "admin/sync/index.html",
   // the join page (accessRequests, HFY-TSK-140)

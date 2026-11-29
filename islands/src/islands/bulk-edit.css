@@ -1,0 +1,44 @@
+/* /me/bulk-edit/ and its two paste-list pages: the bulk-edit island (bulk-edit.jsx; HFY-TSK-446). Aliases only: --io-color-semantic-*, --io-space-*,
+   --io-control-*, --io-radius-* and --io-typography-* (theme-lint no-literal-token-values). One column at every width; controls are --io-control-tap-min. */
+.hfy-bulk {
+  box-sizing: border-box; display: grid; gap: var(--io-space-3); min-width: 0; color: var(--io-color-semantic-text); font-family: var(--io-typography-font-ui);
+  font-size: var(--io-typography-size-md); line-height: var(--io-typography-leading-normal);
+}
+.hfy-bulk p, .hfy-bulk ul { margin: 0; }
+.hfy-bulk__lead, .hfy-bulk__hint, .hfy-bulk__note { color: var(--io-color-semantic-text-dim); overflow-wrap: anywhere; }
+.hfy-bulk__note { margin: 0; }
+.hfy-bulk__choices { padding: 0; list-style: none; display: grid; gap: var(--io-space-3); }
+.hfy-bulk a.hfy-bulk__choice {
+  box-sizing: border-box; display: grid; gap: var(--io-space-1); min-height: var(--io-control-h-lg); padding: var(--io-space-4);
+  border: 1px solid var(--io-color-semantic-border-strong); border-radius: var(--io-radius-md); background: var(--io-color-semantic-surface-raised);
+  color: var(--io-color-semantic-text); text-decoration: none;
+}
+.hfy-bulk__choice-label { font-size: var(--io-typography-size-lg); font-weight: var(--io-typography-weight-semibold); }
+.hfy-bulk__choice-line { color: var(--io-color-semantic-text-dim); font-size: var(--io-typography-size-sm); overflow-wrap: anywhere; }
+.hfy-bulk__form { display: grid; gap: var(--io-space-2); }
+.hfy-bulk__label { font-weight: var(--io-typography-weight-semibold); }
+.hfy-bulk__box {
+  box-sizing: border-box; width: 100%; min-height: calc(3 * var(--io-control-h-lg)); padding: var(--io-space-3); resize: vertical;
+  border: 1px solid var(--io-color-semantic-border-strong); border-radius: var(--io-radius-md); background: var(--io-color-semantic-surface-sunken);
+  color: var(--io-color-semantic-text); font: inherit; font-size: var(--io-typography-size-md);
+}
+.hfy-bulk__box[readonly] { color: var(--io-color-semantic-text-dim); }
+.hfy-bulk__box[aria-invalid="true"] { border-color: var(--io-color-semantic-danger); }
+.hfy-bulk__count { color: var(--io-color-semantic-text-dim); }
+.hfy-bulk__problem { padding: var(--io-space-2) var(--io-space-3); border-left: var(--io-control-focus-ring) solid var(--io-color-semantic-danger); overflow-wrap: anywhere; }
+.hfy-bulk__confirm { display: grid; gap: var(--io-space-3); padding: var(--io-space-3); border: 1px solid var(--io-color-semantic-border-strong); border-radius: var(--io-radius-md); background: var(--io-color-semantic-surface-raised); }
+.hfy-bulk__q { font-weight: var(--io-typography-weight-semibold); }
+.hfy-bulk__h { margin: 0; font-size: var(--io-typography-size-lg); }
+.hfy-bulk__result { padding: 0; list-style: none; display: grid; gap: var(--io-space-2); }
+.hfy-bulk__ids { overflow-wrap: anywhere; font-weight: var(--io-typography-weight-semibold); }
+.hfy-bulk__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--io-space-2) var(--io-space-3); }
+.hfy-bulk a.hfy-bulk__back { display: inline-flex; align-items: center; min-height: var(--io-control-tap-min); color: var(--io-color-semantic-text); }
+.hfy-bulk button.hfy-bulk__btn {
+  box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; min-height: var(--io-control-tap-min); min-width: var(--io-control-tap-min); margin: 0; padding: 0 var(--io-space-4);
+  border: 1px solid var(--io-color-semantic-border-strong); border-radius: var(--io-radius-md); background: transparent; color: var(--io-color-semantic-text);
+  font: inherit; font-weight: var(--io-typography-weight-semibold); cursor: pointer;
+}
+.hfy-bulk button.hfy-bulk__btn--primary { border-color: var(--io-color-semantic-accent); }
+.hfy-bulk button.hfy-bulk__btn:disabled { border-color: var(--io-color-semantic-border); background: var(--io-color-semantic-surface-sunken); color: var(--io-color-semantic-text-dim); cursor: default; }
+.hfy-bulk a:focus-visible, .hfy-bulk button:focus-visible, .hfy-bulk textarea:focus-visible { outline: var(--io-control-focus-ring) solid var(--io-color-semantic-focus); outline-offset: var(--io-control-focus-offset); }
+@media (prefers-reduced-motion: reduce) { .hfy-bulk, .hfy-bulk * { transition: none; animation: none; scroll-behavior: auto; } }
