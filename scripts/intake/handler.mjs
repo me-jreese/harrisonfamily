@@ -36,12 +36,16 @@ function summarize(rows) {
 const count = () => ({ same: 0, new: 0, conflict: 0 });
 
 async function runMatch({ s3, env, event }) {
-  const siteBucket = bucketOf(env, "SITE_BUCKET"), intake = bucketOf(env, "INTAKE_BUCKET");
+  const siteBucket = bucketOf(env, "SITE_BUCKET"), configBucket = bucketOf(env, "CONFIG_BUCKET"), intake = bucketOf(env, "INTAKE_BUCKET");
   const formKey = key(event.formKey);
   const factsKeys = Array.isArray(event.factsKeys) ? event.factsKeys.slice(0, 20).map(key) : [];
   const rows = loadForm(await s3.getText(intake, formKey));
+  // The allowlist lives in the config bucket (the app stack's ConfigBucket), not the site bucket. A genuinely missing object is an empty allowlist, counted;
+  // every other S3 error (denied, throttled) stays a code.
+  let allowlistMissing = 0;
   const [idx, graph, allowRaw] = await Promise.all([
-    s3.getText(siteBucket, "person/index.json"), s3.getText(siteBucket, "person/graph.json"), s3.getText(siteBucket, "config/userGrampsID.json"),
+    s3.getText(siteBucket, "person/index.json"), s3.getText(siteBucket, "person/graph.json"),
+    s3.getText(configBucket, "config/userGrampsID.json").catch((e) => { if (e instanceof IntakeError && e.code === "s3_not_found") { allowlistMissing = 1; return "{}"; } throw e; }),
   ]);
   const tree = buildTree(JSON.parse(idx), JSON.parse(graph));
   const allow = parseAllowlist(JSON.parse(allowRaw));
@@ -112,7 +116,7 @@ async function runMatch({ s3, env, event }) {
     s3.putText(intake, OUT + "gap.csv", toCsv(gap), "text/csv"),
     s3.putText(intake, OUT + "allowlist-additions.json", JSON.stringify(additions, null, 2), "application/json"),
   ]);
-  return { rows: rows.length, treePeople: tree.size, matched: m, diff: d, emails: em, facts: { rows: factRows, byStatus: facts }, reviewRows: rv, gapRows: gap.length - 1 };
+  return { rows: rows.length, treePeople: tree.size, allowlistMissing, matched: m, diff: d, emails: em, facts: { rows: factRows, byStatus: facts }, reviewRows: rv, gapRows: gap.length - 1 };
 }
 
 async function runDecisions({ s3, env, event }) {

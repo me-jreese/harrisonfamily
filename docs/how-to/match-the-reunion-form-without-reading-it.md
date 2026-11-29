@@ -8,8 +8,8 @@ No agent ever reads the raw strings of the form responses or any full file of pe
 
 ## Before you start
 
-- The stack is [`infrastructure/hfy-intake.yaml`](../../infrastructure/hfy-intake.yaml), a new stack. It does not touch `<app-stack>`, the site bucket's policy or the distribution. Its function reads `person/*` and `config/*` of `<site-bucket>` and nothing else there, and reads and writes only its own bucket. Everything in the intake bucket expires after 30 days.
-- To deploy it, build the package with `bash scripts/intake/package.sh` (no `npm install`, no token). It prints `CodeKey`. Upload `dist/hfy-intake.zip` to `<code-bucket>/<CodeKey>`, then create the stack with the parameters `SiteBucket`, `CodeBucket` and `CodeKey` through a reviewed change set. A code change is a new key. The stack output `IntakeBucketName` is `<intake-bucket>`.
+- The stack is [`infrastructure/hfy-intake.yaml`](../../infrastructure/hfy-intake.yaml), a new stack. It does not touch `<app-stack>`, the site bucket's policy or the distribution. Its function reads `person/*` of `<site-bucket>` and the one object `config/userGrampsID.json` of `<config-bucket>` (the app stack's `ConfigBucket`), and reads, lists and writes only its own bucket. Everything in the intake bucket expires after 30 days.
+- To deploy it, build the package with `bash scripts/intake/package.sh` (no `npm install`, no token). It prints `CodeKey`. Upload `dist/hfy-intake.zip` to `<code-bucket>/<CodeKey>`, then create the stack with the parameters `SiteBucket`, `ConfigBucket` (default `harrisonfamily`, as in the app stack), `CodeBucket` and `CodeKey` through a reviewed change set. A code change is a new key. The stack output `IntakeBucketName` is `<intake-bucket>`.
 - Check the live state before you rely on it: `aws lambda get-function --function-name hfy-intake` answers, and its configuration names the two bucket variables.
 
 ## Steps
@@ -29,7 +29,7 @@ No agent ever reads the raw strings of the form responses or any full file of pe
    {"action": "match", "formKey": "in/form.csv", "factsKeys": ["in/facts-<name>.tsv"]}
    ```
 
-   The response is counts: rows; respondents `exact`, `probable`, `ambiguous` and `none`; diff items `same`, `new` and `conflict`; emails total, matched, already on the allowlist and new; facts rows by status (`adds-death-date`, `same`, `conflict`, `new-person`, `ambiguous`, `no-match`, `other-event`).
+   The response is counts: rows; respondents `exact`, `probable`, `ambiguous` and `none`; diff items `same`, `new` and `conflict`; emails total, matched, already on the allowlist and new; `allowlistMissing` (`1` when the allowlist object does not exist and was read as empty, so every matched email counts as new); facts rows by status (`adds-death-date`, `same`, `conflict`, `new-person`, `ambiguous`, `no-match`, `other-event`).
 5. Download the files from `out/` yourself (`aws s3 cp s3://<intake-bucket>/out/ . --recursive`). Do not hand them to an agent. They hold personal data and are for io only:
    - `review.csv`: one row per thing to decide (`row`, `source`, `kind`, `form_value`, `tree_value`, `candidate_id`, `confidence`, `status`). Fill `status` with `accept` or `reject`.
    - `match.csv` (respondent row, Gramps ID, confidence), `invitees.csv` (email, Gramps ID, display name, on the allowlist, living), `gap.csv` (people mentioned who are not in the tree) and `allowlist-additions.json` (email to Gramps ID for matched respondents who are not on the allowlist).
@@ -55,5 +55,6 @@ No agent ever reads the raw strings of the form responses or any full file of pe
 ## If something looks wrong
 
 - `s3_not_found`: the key is not in the intake bucket, or the site files are not rendered yet. Check the key you uploaded.
+- `s3_get_failed`: S3 refused or failed a read (the role cannot tell a missing allowlist object from a denied one in the config bucket, so check that object exists with `aws s3api head-object`).
 - `bad_key`: a key may use letters, digits and `. _ / = -`, with no `..`.
 - A count that is not what you expect: open `review.csv` and `match.csv` yourself. Never paste a row into a session.

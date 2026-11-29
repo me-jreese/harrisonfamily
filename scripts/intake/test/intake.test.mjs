@@ -126,3 +126,21 @@ test("nothing in the module writes the event or a cell to the console", async ()
   noSecrets(seen.join("\n"));
   assert.ok(!seen.join("\n").includes("in/form.csv"), "the event payload is not logged");
 });
+
+test("allowlist: read from the config bucket; missing is empty and counted; other errors stay codes", async () => {
+  const ok = await run(seeded(), { action: "match", formKey: "in/form.csv", factsKeys: [] });
+  assert.equal(ok.res.allowlistMissing, 0);
+  const s3 = seeded(); s3.store.delete("config-test/config/userGrampsID.json");
+  const { res, logs } = await run(s3, { action: "match", formKey: "in/form.csv", factsKeys: [] });
+  assert.equal(res.allowlistMissing, 1);
+  assert.deepEqual(res.emails, { total: 4, matched: 2, alreadyOnAllowlist: 0, new: 2, allowlistMismatch: 0 });
+  noSecrets(JSON.stringify(res)); noSecrets(logs.join("\n"));
+  const denied = seeded(); const real = denied.getText;
+  denied.getText = async (b, k) => { if (b === "config-test") { const { IntakeError } = await import("../errors.mjs"); throw new IntakeError("s3_get_failed"); } return real(b, k); };
+  await assert.rejects(run(denied, { action: "match", formKey: "in/form.csv", factsKeys: [] }), (e) => e.code === "s3_get_failed");
+  const noEnv = createHandler({ s3: seeded(), env: { INTAKE_BUCKET: "intake-test", SITE_BUCKET: "site-test" }, log: () => {} });
+  await assert.rejects(noEnv({ action: "match", formKey: "in/form.csv" }), (e) => e.code === "config_bucket_unset");
+  const site = seeded();
+  await run(site, { action: "match", formKey: "in/form.csv", factsKeys: [] });
+  assert.ok(![...site.store.keys()].some((k) => k.startsWith("site-test/config/")), "nothing is read from or written to site config/");
+});
