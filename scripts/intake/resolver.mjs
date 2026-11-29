@@ -17,6 +17,8 @@ export function makeResolver(tree, { compareLegacy = false } = {}) {
   };
   T.features["id:direct"] = 0;
   const matrix = {};
+  // same-name rules (HFY-TSK-458), per distinct string: candidates ruled out by each rule, chosen candidates with a generation match, same-name rows told apart (by reason) or left tied
+  const same = { lifeImpossible: 0, genMatch: 0, genConflict: 0, ageImplausible: 0, sameNameResolved: { years: 0, relation: 0, generation: 0 }, sameNameTies: 0 };
   let legacyExact = 0, lostExact = 0, compared = 0, rulesDemoted = 0, yearGapDropped = 0;
   const bump = (o, k) => { o[k] = (o[k] || 0) + 1; };
 
@@ -40,7 +42,7 @@ export function makeResolver(tree, { compareLegacy = false } = {}) {
       const q = resolveParse(tree, parse, { birthYear: o.birthYear ?? null, deathYear: o.deathYear ?? null, hintSurnames: o.hintSurnames || [], rel: o.ctx?.rel || [], relOf: null, dateEv: o.dateEv || null, level: 4 });
       return { kind: "ok", cls: q.cls, candidates: q.candidates, why: "", key: "quiet" };
     }
-    const key = JSON.stringify([parse, o.birthYear ?? null, o.deathYear ?? null, o.hintSurnames || [], o.ctx?.key || "", o.dateEv ? [o.dateEv.event, dateSig(o.dateEv.date)] : null]);
+    const key = JSON.stringify([parse, o.birthYear ?? null, o.deathYear ?? null, o.hintSurnames || [], o.ctx?.key || "", o.dateEv ? [o.dateEv.event, o.dateEv.burial ? 1 : 0, dateSig(o.dateEv.date)] : null]);
     const hit = cache.get(key);
     if (hit) return hit;
     let relOf = null;
@@ -54,6 +56,10 @@ export function makeResolver(tree, { compareLegacy = false } = {}) {
     T.strings++; T.classes[fin.cls]++;
     for (const pt of parsed.patterns) bump(T.patterns, pt);
     if (fin.dropped) yearGapDropped++;
+    same.lifeImpossible += fin.ruled.life; same.genConflict += fin.ruled.gen; same.ageImplausible += fin.ruled.age;
+    if (fin.sameNameTie) same.sameNameTies++;
+    if (fin.sameNameBy) same.sameNameResolved[fin.sameNameBy]++;
+    if ((fin.cls === "exact" || fin.cls === "probable") && fin.candidates[0].why.includes("gen:match")) same.genMatch++;
     // the earlier rules (initial, surname evidence, year gap) run again beside the new ones, only to count what the rule changes demoted
     let oldRes = null;
     if (compareLegacy) {
@@ -92,7 +98,7 @@ export function makeResolver(tree, { compareLegacy = false } = {}) {
   const telemetry = () => ({
     distinctStrings: T.strings, nonName: T.nonName, classes: T.classes, patterns: T.patterns, layers: T.layers, features: T.features,
     residual: T.residual, direct: T.direct, relationAnchored: T.relationAnchored,
-    yearGapDropped,
+    yearGapDropped, ...same,
     ...(compareLegacy ? { rulesDemoted, legacy: { compared, exact: legacyExact, exactLost: lostExact, rulesDemoted, transitions: matrix } } : {}),
   });
   return { resolve, telemetry, nonName };
