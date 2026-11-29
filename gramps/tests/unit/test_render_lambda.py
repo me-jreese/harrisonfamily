@@ -608,6 +608,23 @@ class Outbox(unittest.TestCase):
         self.assertEqual(box["deleted_people"], ["I0026"])
         self.assertNotIn("I0026", box["changed_people"])
 
+    def test_a_placeholder_is_never_a_changed_or_deleted_person(self):
+        """HFY-TSK-459: the unknown-parent placeholder has no page, so no notification names it, and the report counts it."""
+        rig = sup.Rig("live")
+        rig.run()
+        mark = {"_class": "Attribute", "type": {"_class": "AttributeType", "value": 0, "string": "hfy-placeholder"}, "value": "unknown-parent"}
+        edit(rig, "Person", handle_of("I0026"), lambda o: o.setdefault("attribute_list", []).append(mark))
+        rig.run()
+        box = self.box(rig)
+        self.assertNotIn("I0026", box["changed_people"])
+        self.assertEqual(rig.state()["last_pass"]["placeholders_hidden"], 1)
+        self.assertNotIn("person/I0026.json", rig.manifest("live"))
+        rig.store.remove("Person", handle_of("I0026"))
+        rig.run()
+        box = self.box(rig)
+        self.assertEqual(box["deleted_people"], [])
+        self.assertNotIn("I0026", box["changed_people"])
+
     def test_a_marker_only_range_changes_nobody(self):
         rig = sup.Rig("live")
         rig.run()

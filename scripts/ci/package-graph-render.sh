@@ -5,6 +5,7 @@
 #   graph/cloud/*.mjs                  the handler, the cloud source, the pass, the AWS adapters
 #   graph/src/*.mjs, graph/schema/     the graph builder (build.mjs, faces.mjs, verify.mjs and what they import), graph/package.json
 #   shared/privacy-guard.mjs           the shared detector verify() loads
+#   shared/placeholder.mjs             the unknown-parent placeholder rule build.mjs applies (HFY-TSK-459)
 #   api/src/records/{index,semantics,ops,gcalendar,mod-overlay}.js, api/src/sync/store.js, api/src/http-error.js,
 #   api/src/shared/canonical.mjs       the store view and the MOD# overlay, taken from hfy-api's own source (nothing is copied twice)
 #   node_modules/                      installed for --os=linux --cpu=arm64 --libc=glibc: sharp ships native binaries (libvips) per platform
@@ -20,7 +21,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 CLOUD="$ROOT/graph/cloud"
 STAGE="$(mktemp -d)"; trap 'rm -rf "$STAGE"' EXIT
 for f in "$CLOUD/index.mjs" "$CLOUD/package.json" "$CLOUD/package-lock.json" "$ROOT/graph/src/build.mjs" "$ROOT/graph/schema/family-graph.v1.schema.json" \
-         "$ROOT/shared/privacy-guard.mjs" "$ROOT/shared/canonical.mjs" "$ROOT/api/src/records/index.js"; do
+         "$ROOT/shared/privacy-guard.mjs" "$ROOT/shared/placeholder.mjs" "$ROOT/shared/canonical.mjs" "$ROOT/api/src/records/index.js"; do
   [ -f "$f" ] || { echo "package-graph-render: missing $f" >&2; exit 1; }
 done
 mkdir -p "$STAGE/src" "$STAGE/graph/cloud" "$STAGE/graph/src" "$STAGE/graph/schema" "$STAGE/shared" "$STAGE/api/src/records" "$STAGE/api/src/sync" "$STAGE/api/src/shared"
@@ -29,7 +30,7 @@ cp "$CLOUD"/*.mjs "$STAGE/graph/cloud/"
 cp "$ROOT"/graph/src/*.mjs "$STAGE/graph/src/"
 cp "$ROOT/graph/schema/family-graph.v1.schema.json" "$STAGE/graph/schema/"
 cp "$ROOT/graph/package.json" "$STAGE/graph/package.json"
-cp "$ROOT/shared/privacy-guard.mjs" "$STAGE/shared/"
+cp "$ROOT/shared/privacy-guard.mjs" "$ROOT/shared/placeholder.mjs" "$STAGE/shared/"
 for f in index semantics ops gcalendar mod-overlay; do cp "$ROOT/api/src/records/$f.js" "$STAGE/api/src/records/"; done
 cp "$ROOT/api/src/sync/store.js" "$STAGE/api/src/sync/"
 cp "$ROOT/api/src/http-error.js" "$STAGE/api/src/"

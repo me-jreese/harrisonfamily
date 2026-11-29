@@ -136,7 +136,7 @@ export async function renderGraph(deps, event = {}) {
     if (!objects.some((o) => o._class === 'Person')) throw new GraphError('INPUT_MISSING', 'the store view holds no Person objects');
 
     const now = clock();
-    const { graph, faceJobs } = buildFamilyGraph(objects, { now, sourceKind: 'cloud', gazetteer: null });
+    const { graph, faceJobs, report: built } = buildFamilyGraph(objects, { now, sourceKind: 'cloud', gazetteer: null });
     const jobs = faceJobs.filter((j) => !hiddenFaces.has(j.id));
 
     // Faces: the photos come from the site bucket; a file that is already there (the name holds the content hash) is not cropped or
@@ -172,7 +172,7 @@ export async function renderGraph(deps, event = {}) {
     const result = {
       status: 'rendered', seq: builtSeq, people: graph.counts.people, unions: graph.counts.unions, faces: graph.counts.faces,
       faces_written: fresh.size, faces_pruned: pruned, graph_written: graphWritten,
-      hidden_notes: hidden.notes, hidden_media: hidden.media, hidden_primary_photos: hiddenFaces.size,
+      hidden_placeholders: built.placeholdersHidden, hidden_notes: hidden.notes, hidden_media: hidden.media, hidden_primary_photos: hiddenFaces.size,
       warnings: r.warnings.length,
     };
     await ctx.ddb.send(new ctx.cmds.PutCommand({
