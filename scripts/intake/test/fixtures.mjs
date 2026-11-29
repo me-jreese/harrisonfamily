@@ -21,7 +21,7 @@ export const FORM_ROWS = [
     fatherName: "Carl Sample", fatherYear: "1921", motherMaiden: "Dora Hill", motherYear: "1925", marriage1Spouse: "Evan Example", marriage1Year: "1972",
     child1Given: "Finn", child1Surname: "Example", child1Year: "1975", child2Given: "Gwen", child2Surname: "Example", child2Year: "1979",
     child3Given: "Hana", child3Surname: "Example", child3Year: "1982", notes: "Ada's invented note, with a comma", event1: "Reunion at the invented lake" },
-  { timestamp: "2026/01/02", email: "rob@example.com", given: "Rob", maiden: "Dup", birthYear: "1960" },
+  { timestamp: "2026/01/02", email: "rob@example.com", given: "Rob", maiden: "Twain", birthYear: "1960" },
   { timestamp: "2026/01/03", email: "zed@example.com", given: "Zed", maiden: "Nobody", birthYear: "1970" },
   { timestamp: "2026/01/04", email: "ivy@example.com", given: "Ivy", maiden: "Lane" },
   { timestamp: "2026/01/05", email: "not-an-email", given: "Jo", maiden: "Lane", birthYear: "1981" },
@@ -32,7 +32,7 @@ const P = (id, given, surname, sex, b, d, living) => ({ handle: "h" + id, gramps
 const PEOPLE = [
   P("I0001", "Ada Marie", "Sample", "f", 1950, null, true), P("I0002", "Carl", "Sample", "m", 1920, null, false), P("I0003", "Dora", "Hill", "f", 1925, 2001, false),
   P("I0004", "Evan", "Example", "m", 1948, 2004, false), P("I0005", "Finn", "Example", "m", 1975, null, true), P("I0006", "Gwen", "Example", "f", 1978, null, true),
-  P("I0007", "Robert", "Dup", "m", 1960, null, true), P("I0008", "Robert", "Dup", "m", 1960, null, true), P("I0009", "Ivy", "Lane", "f", 1980, null, true),
+  P("I0007", "Robert", "Twain", "m", 1960, null, true), P("I0008", "Robert", "Twain", "m", 1960, null, true), P("I0009", "Ivy", "Lane", "f", 1980, null, true),
 ];
 export const indexJson = () => JSON.stringify({ people: PEOPLE.map(({ sex, ...r }) => r) });
 export const graphJson = () => JSON.stringify({
@@ -46,7 +46,7 @@ export const FACTS_TSV = [
   "obit\tr1\tCarl Sample\t\tdeath\t12 May 1999\tday\tNowhere\thigh\t",
   "obit\tr2\tDora Hill\t\tdeath\t2001\tyear\t\thigh\t",
   "obit\tr3\tEvan Example\t\tdeath\t2005\tyear\t\tmedium\t",
-  "obit\tr4\tRob Dup\t\tdeath\t1990\tyear\t\tlow\t",
+  "obit\tr4\tRob Twain\t\tdeath\t1990\tyear\t\tlow\t",
   "obit\tr5\tZora Unknown\t\tbirth\t1900\tyear\t\tlow\t",
   "obit\tr6\tNobody\t\tdeath\t\t\t\tlow\t",
   "obit\tr7\tAda Marie Sample\t\tmarriage\t1972\tyear\t\thigh\t",

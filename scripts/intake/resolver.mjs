@@ -17,7 +17,7 @@ export function makeResolver(tree, { compareLegacy = false } = {}) {
   };
   T.features["id:direct"] = 0;
   const matrix = {};
-  let legacyExact = 0, lostExact = 0, compared = 0;
+  let legacyExact = 0, lostExact = 0, compared = 0, rulesDemoted = 0, yearGapDropped = 0;
   const bump = (o, k) => { o[k] = (o[k] || 0) + 1; };
 
   /** raw string -> { kind, cls, candidates:[{p,why,score,cls}], why: "a+b", key }. o: { birthYear, deathYear, hintSurnames, ctx:{rel,key}, legacy:{given,surnames} } */
@@ -53,22 +53,47 @@ export function makeResolver(tree, { compareLegacy = false } = {}) {
     cache.set(key, res);
     T.strings++; T.classes[fin.cls]++;
     for (const pt of parsed.patterns) bump(T.patterns, pt);
+    if (fin.dropped) yearGapDropped++;
+    // the earlier rules (initial, surname evidence, year gap) run again beside the new ones, only to count what the rule changes demoted
+    let oldRes = null;
+    if (compareLegacy) {
+      oldRes = resolveParse(tree, parse, { ...base, level: 4, oldRules: true });
+      if ((oldRes.cls === "exact" || oldRes.cls === "probable") && (fin.cls !== oldRes.cls || fin.candidates[0].p.id !== oldRes.candidates[0].p.id)) rulesDemoted++;
+    }
     const prev0 = compareLegacy && o.legacy ? legacyMatch(tree, o.legacy) : null;
     const seq = prev0 ? [prev0.confidence, ...lv.map((x) => x.cls)] : [null, ...lv.map((x) => x.cls)];
     for (let i = 0; i < 4; i++) if (seq[i] != null && seq[i] !== seq[i + 1]) T.layers[LAYERS[i]]++;
     if (prev0) {
       compared++; bump(matrix, `${prev0.confidence}>${fin.cls}`);
-      if (prev0.confidence === "exact") { legacyExact++; if (fin.cls !== "exact" || fin.candidates[0].p.id !== prev0.candidates[0].id) lostExact++; }
+      if (prev0.confidence === "exact") {
+        legacyExact++;
+        if (fin.cls !== "exact" || fin.candidates[0].p.id !== prev0.candidates[0].id) {
+          const keptByOld = oldRes && oldRes.cls === "exact" && oldRes.candidates[0].p.id === prev0.candidates[0].id;
+          if (!keptByOld) lostExact++; // a loss the earlier rules would have kept is a deliberate rule change, counted as rulesDemoted
+        }
+      }
     }
     if (fin.cls === "exact" || fin.cls === "probable") { for (const w of fin.candidates[0].why) T.features[w] = (T.features[w] || 0) + 1; if (o.ctx?.rel?.length && fin.candidates[0].why.some((w) => w.startsWith("relation:"))) T.relationAnchored++; }
     else if (fin.cls === "none") T.residual.none++; else T.residual.ambiguous++;
     return res;
   }
 
+  /** True (and counted once per distinct string) when the string is no name: a placeholder, a bare year or empty. Used for the spouse and child cells. */
+  function nonName(raw) {
+    const parsed = parseName(raw);
+    if (parsed.kind === "ok" && parsed.parse) return false;
+    if (parsed.kind === "id") return false;
+    const label = parsed.kind === "year" ? "bare-year" : parsed.kind;
+    const rk = "n|" + String(raw).trim().toLowerCase();
+    if (!cache.has(rk)) { cache.set(rk, 1); T.strings++; bump(T.nonName, label); bump(T.patterns, label); }
+    return true;
+  }
+
   const telemetry = () => ({
     distinctStrings: T.strings, nonName: T.nonName, classes: T.classes, patterns: T.patterns, layers: T.layers, features: T.features,
     residual: T.residual, direct: T.direct, relationAnchored: T.relationAnchored,
-    ...(compareLegacy ? { legacy: { compared, exact: legacyExact, exactLost: lostExact, transitions: matrix } } : {}),
+    yearGapDropped,
+    ...(compareLegacy ? { rulesDemoted, legacy: { compared, exact: legacyExact, exactLost: lostExact, rulesDemoted, transitions: matrix } } : {}),
   });
-  return { resolve, telemetry };
+  return { resolve, telemetry, nonName };
 }

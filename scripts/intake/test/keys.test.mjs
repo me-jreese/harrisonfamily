@@ -77,7 +77,7 @@ test("resolved rows are pre-accepted, a conflict against the chosen person inclu
 const STONE = (ref, who, ev, date, prec = "") => F(ref, who, ev, date, "cemetery", prec);
 
 test("headstone: supersedes another source and the tree year; counted by label", async () => {
-  const rows = [STONE("s1", "Olin Brask", "death", "1991"), F("o1", "Olin Brask", "death", "1989"), F("o2", "Olin Brask", "death", "1991")];
+  const rows = [STONE("s1", "Olin Brask", "death", "1993"), F("o1", "Olin Brask", "death", "1987"), F("o2", "Olin Brask", "death", "1993")];
   const { out, review, logs } = await run(rows);
   assert.equal(out.headstoneSupersedes, 1); assert.equal(out.headstoneSuperseded, 1); assert.equal(out.headstoneSupersedesTree, 1);
   const stone = review.find((r) => r.source.endsWith(":1"));
@@ -89,7 +89,7 @@ test("headstone: supersedes another source and the tree year; counted by label",
 });
 
 test("headstone: supersedes the tree year alone", async () => {
-  const { out, review } = await run([STONE("s1", "Pia Brask", "birth", "1931")]);
+  const { out, review } = await run([STONE("s1", "Pia Brask", "birth", "1933")]);
   assert.deepEqual([out.headstoneSupersedes, out.headstoneSuperseded, out.headstoneSupersedesTree], [0, 0, 1]);
   assert.equal(review[0].status, "accept"); assert.match(review[0].why, /headstone:supersedes-tree/); assert.doesNotMatch(review[0].why, /headstone:supersedes\b(?!-)/); assert.equal(review[0].confidence, "conflict");
 });

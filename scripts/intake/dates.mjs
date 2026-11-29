@@ -207,3 +207,13 @@ export function dateEvidence(p, ev) {
   }
   return labels.length ? labels : ["date:none"];
 }
+
+/** The year gap between a firm, explicit date of a birth or death row and the tree person's recorded year (the smallest over a 2-digit-year's alternatives); 0 when the date is
+ *  weak, derived, a bound or of another event, or the tree holds no year. */
+export function yearGap(p, ev) {
+  const d = ev?.date;
+  if (!d || (ev.event !== "birth" && ev.event !== "death") || isWeak(d)) return 0;
+  const ys = d.alts || (d.year != null ? [d.year] : []);
+  const ty = ev.event === "birth" ? p.birthYear : p.deathYear;
+  return ys.length && ty != null ? Math.min(...ys.map((y) => Math.abs(y - ty))) : 0;
+}

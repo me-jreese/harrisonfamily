@@ -1,12 +1,14 @@
 // Name-pattern layer (HFY-TSK-450): normalise (A), parse (B), candidate generation (C), evidence scoring (D). Pure functions over strings.
 // Outputs are structures, labels and numbers; nothing here logs. Features are LABELS only (`why`), never values.
-import { tokenEq } from "./names.mjs";
-import { dateEvidence } from "./dates.mjs";
+import { tokenEq, norm } from "./names.mjs";
+import { dateEvidence, yearGap } from "./dates.mjs";
 
 const HONORIFICS = new Set(["rev", "reverend", "dr", "mr", "mrs", "ms", "miss", "sir", "hon", "capt", "col", "sgt", "lt", "pvt", "fr", "prof", "mx"]);
 const SUFFIXES = new Set(["jr", "sr", "ii", "iii", "iv"]);
 const NOTES = new Set(["he", "she", "her", "him", "his", "uncertain", "unsure", "maybe", "deceased", "dec", "living", "adopted", "step", "unknown"]);
-const PLACEHOLDER = /^(n\/?a|na|no|none|nil|null|unknown|tbd|\?+|-+|_+|\.+)$/;
+const PLACEHOLDER = /^(n\/?a|na|no|none|nil|null|unknown|single|nobody|tbd|\?+|-+|_+|\.+)$/;
+/** Whole-string placeholders (normalized: lower case, no punctuation): any name cell, a spouse or a child cell included, that says "no one". */
+export const PLACEHOLDER_PHRASES = new Set(["no", "none", "not married", "n a", "na", "unknown", "single", "nobody", "nil"]);
 const REL_KIND = { wife: "spouse", husband: "spouse", spouse: "spouse", widow: "spouse", widower: "spouse", partner: "spouse", son: "child", daughter: "child", child: "child", mother: "parent", father: "parent", parent: "parent", sister: "sibling", brother: "sibling", sibling: "sibling" };
 const SEX_OF = { wife: "f", widow: "f", daughter: "f", mother: "f", sister: "f", husband: "m", widower: "m", son: "m", father: "m", brother: "m" };
 
@@ -54,6 +56,7 @@ export function parseName(raw, hints = {}) {
   let s = cleanRaw(raw);
   if (!s) return { kind: "empty", patterns: [] };
   if (s === s.toUpperCase() && /[A-Z]{2}/.test(s)) pat.add("all-caps");
+  if (PLACEHOLDER_PHRASES.has(norm(s))) return { kind: "placeholder", patterns: ["placeholder"] };
   if (ID_RE.test(s)) return { kind: "id", id: s.toUpperCase(), patterns: ["gramps-id"] };
   if (/^\(?\d{4}\)?$/.test(s)) return { kind: "year", patterns: ["bare-year"] };
   const quoted = [];
@@ -150,21 +153,24 @@ export function surnameKind(tok, p, level) {
   return null;
 }
 const GRANK = { exact: 4, nickname: 3, initial: 2, fuzzy: 1 };
-/** given token (alternatives) vs a tree person's given tokens: best of exact|nickname|initial|fuzzy|null. */
-export function givenKind(alt, nicks, p, level) {
+/** given token (alternatives) vs a tree person's given tokens: best of exact|nickname|initial|fuzzy|null.
+ *  The `initial` feature fires only when the FORM's own given token is a single letter; a tree person's middle initial never matches a written name (oldRules restores the earlier behaviour for the comparison). */
+export function givenKind(alt, nicks, p, level, oldRules = false) {
   let best = null;
   const up = (k) => { if (!best || GRANK[k] > GRANK[best]) best = k; };
   for (const a of alt) for (const t of p.gTokens) {
     if (a === t) up("exact");
-    else if (a.length === 1 || t.length === 1) { if (a[0] === t[0]) up("initial"); }
+    else if (a.length === 1) { if (a[0] === t[0]) up("initial"); }
+    else if (t.length === 1) { if (oldRules && a[0] === t[0]) up("initial"); }
     else if (tokenEq(a, t)) up("nickname");
     else if (level >= 2 && a.length >= 4 && t.length >= 4 && near(a, t)) up("fuzzy");
   }
-  if (!best) for (const n of nicks) for (const t of p.gTokens) if (n === t || (n.length > 1 && tokenEq(n, t))) up("nickname");
+  if (!best) for (const n of nicks) for (const t of p.gTokens) if (n === t || (n.length > 1 && (oldRules || t.length > 1) && tokenEq(n, t))) up("nickname");
   return best;
 }
 
 const yearRel = (a, b) => (a == null || b == null ? null : a === b ? "equal" : Math.abs(a - b) <= 1 ? "near" : "conflict");
+export const YEAR_GAP_MAX = 15;
 export const WEIGHT = { "surname:exact": 3, "surname:alias": 3, "surname:inherited": 2.5, "surname:phonetic": 2, "given:exact": 3, "given:nickname": 2, "given:initial": 1.5, "given:fuzzy": 1.5, "birth:equal": 3, "birth:near": 1, "birth:conflict": -3, "death:equal": 2, "relation:spouse": 3, "relation:child": 3, "relation:parent": 3, "relation:sibling": 3, sex: 0.5,
   "date:year-equal": 3, "date:day-equal": 0.5, "date:near": 1, "date:derived": 1, "date:range": 0.5, "date:alive": 1, "date:conflict": -3, "date:weak-conflict": -1, "date:none": 0 };
 export const FEATURES = Object.keys(WEIGHT);
@@ -182,7 +188,8 @@ export function scoreCandidate(p, parse, opts) {
   const level = opts.level ?? 4;
   const why = [];
   const gAlt = parse.first[0] || [];
-  const gk = givenKind(gAlt, parse.nick, p, level);
+  const old = opts.oldRules === true;
+  const gk = givenKind(gAlt, parse.nick, p, level, old);
   if (!gk) return null;
   // surname evidence: fixed chain, flex tokens, alias (maiden), inherited
   let sk = null;
@@ -196,13 +203,20 @@ export function scoreCandidate(p, parse, opts) {
     for (const r of opts.rel || []) { rel = relationOf(p, r.person, r.kind); if (rel) break; }
     if (!rel && parse.relation?.kind && opts.relOf) rel = relationOf(p, opts.relOf, parse.relation.kind === "spouse" ? "spouse" : parse.relation.kind);
   }
-  if (!sk && !rel) return null;
+  // surname evidence is required unless the string has no surname at all (a given-name-only string leans on the relation); given + relation alone never matches
+  const hasSurn = parse.surn.length > 0 || parse.flex.length > 0 || parse.alias.length > 0;
+  if (!sk && !(rel && (old || !hasSurn))) return null;
   const by = parse.birthYear ?? opts.birthYear ?? null;
   const br = yearRel(by, p.birthYear);
   const dr = level >= 3 && opts.deathYear != null && p.deathYear != null && opts.deathYear === p.deathYear ? "equal" : null;
   let sexOk = null;
   if (level >= 3 && parse.sex && p.sex && p.sex !== "u") sexOk = parse.sex === p.sex;
   if (sexOk === false) return null;
+  // a recorded year more than 15 years from the row's explicit (firm) year drops the candidate
+  if (!old) {
+    const gap = Math.max(by != null && p.birthYear != null ? Math.abs(by - p.birthYear) : 0, opts.deathYear != null && p.deathYear != null ? Math.abs(opts.deathYear - p.deathYear) : 0, opts.dateEv ? yearGap(p, opts.dateEv) : 0);
+    if (gap > YEAR_GAP_MAX) return { dropped: "year-gap" };
+  }
   const strong = (sk === "exact" || sk === "alias" || sk === "inherited") && (gk === "exact" || gk === "nickname");
   // given completeness: two or more written given tokens against two or more tree tokens must agree
   const extra = [...parse.first.slice(1).map((a) => a[0]), ...parse.flex.map((a) => a[0])].filter((t) => !surnameKind(t, p, 1));
@@ -234,11 +248,12 @@ export function scoreCandidate(p, parse, opts) {
 /** Best candidates over the whole tree or a pool. Returns { cls: exact|probable|ambiguous|none, candidates:[{p,score,why,cls}] } (candidates sorted, only the contenders). */
 export function resolveParse(tree, parse, opts, pool) {
   const out = [];
-  for (const p of pool || tree.people.values()) { const c = scoreCandidate(p, parse, opts); if (c) out.push(c); }
-  if (!out.length) return { cls: "none", candidates: [] };
+  let dropped = 0;
+  for (const p of pool || tree.people.values()) { const c = scoreCandidate(p, parse, opts); if (c?.dropped) dropped++; else if (c) out.push(c); }
+  if (!out.length) return { cls: "none", candidates: [], dropped };
   out.sort((a, b) => b.score - a.score || (a.p.id < b.p.id ? -1 : 1));
   const top = out[0];
   const contenders = out.filter((c) => top.score - c.score < 1);
-  if (contenders.length > 1 || top.cls === "weak") return { cls: "ambiguous", candidates: contenders };
-  return { cls: top.cls, candidates: [top] };
+  if (contenders.length > 1 || top.cls === "weak") return { cls: "ambiguous", candidates: contenders, dropped };
+  return { cls: top.cls, candidates: [top], dropped };
 }
