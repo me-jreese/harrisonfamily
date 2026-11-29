@@ -63,6 +63,7 @@ For a new environment, for this family or another, in this order. The first page
 6. [Sync Gramps with the website](how-to/sync-gramps-with-the-website.md) — sync the Gramps tree through the cloud store, check the render mode and the write guard, put them back after a rollback (deny first, then live, then verify) and roll the render back; the legacy ETL publish is break-glass only.
 7. [Cut over to authV2 and the private data gate, and roll back](how-to/cut-over-to-the-private-data-gate.md) — find which state a site is in, flip `authV2` before attaching the gate, and roll back in the reverse order; production cut over on 2026-10-12.
 8. [Turn on push notifications](how-to/turn-on-push-notifications.md) — optional: give the API a VAPID key pair, and later turn push off, replace the keys or correct their subject.
+9. [Match the reunion form without reading it](how-to/match-the-reunion-form-without-reading-it.md) — summarize and match the reunion form export and recovered facts to the tree in the `hfy-intake` Lambda, which returns counts only; review, accept and download the files on AWS.
 
 ### Ship a change
 

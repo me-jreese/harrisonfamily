@@ -1,0 +1,102 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  harrisonfamily reunion intake matcher (HFY-TSK-448, HFY-PLN-005): a private scratch bucket and the Lambda hfy-intake, which reads the reunion form export
+  and the recovered-facts files on AWS and answers with counts, ids and category labels only. A NEW stack: it never touches the app stack, the site bucket's
+  policy or the distribution. The function has read-only access to person/* and config/* of the site bucket and read-write access to its own bucket.
+  Procedure: docs/how-to/match-the-reunion-form-without-reading-it.md.
+
+# Code updates: scripts/intake/package.sh prints CodeKey, lambda/hfy-intake-<first 12 hex of the zip's SHA-256>.zip. New code is a new key; never re-upload to a key
+# a deployed change set already used (CloudFormation does not redeploy an unchanged S3Key).
+Parameters:
+  FunctionName: { Type: String, Default: hfy-intake }
+  SiteBucket: { Type: String, Description: "The site bucket that holds the rendered family data (person/* and config/userGrampsID.json). Read-only for the function" }
+  CodeBucket: { Type: String, Description: "S3 bucket holding the zip at CodeKey" }
+  CodeKey:
+    Type: String
+    AllowedPattern: "^lambda/hfy-intake-[0-9a-f]{12}\\.zip$"
+    ConstraintDescription: "the commit-named key printed by scripts/intake/package.sh (lambda/hfy-intake-<12 hex>.zip)"
+    Description: "Key of the hfy-intake package in CodeBucket"
+
+Resources:
+  IntakeBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      OwnershipControls: { Rules: [{ ObjectOwnership: BucketOwnerEnforced }] }
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - { BucketKeyEnabled: true, ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 } }
+      VersioningConfiguration: { Status: Suspended }
+      LifecycleConfiguration:
+        Rules:
+          - { Id: expire-everything-after-30-days, Status: Enabled, ExpirationInDays: 30, AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 } }
+
+  IntakeBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref IntakeBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource: [!GetAtt IntakeBucket.Arn, !Sub "${IntakeBucket.Arn}/*"]
+            Condition: { Bool: { "aws:SecureTransport": "false" } }
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${FunctionName}
+      RetentionInDays: 7
+
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${FunctionName}-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - { Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: "sts:AssumeRole" }
+      Policies:
+        - PolicyName: intake
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: IntakeBucketObjects
+                Effect: Allow
+                Action: ["s3:GetObject", "s3:PutObject"]
+                Resource: !Sub "${IntakeBucket.Arn}/*"
+              - Sid: SiteDataReadOnly
+                Effect: Allow
+                Action: "s3:GetObject"
+                Resource: [!Sub "arn:${AWS::Partition}:s3:::${SiteBucket}/person/*", !Sub "arn:${AWS::Partition}:s3:::${SiteBucket}/config/*"]
+              - Sid: Logs
+                Effect: Allow
+                Action: ["logs:CreateLogStream", "logs:PutLogEvents"]
+                Resource: !Sub "${LogGroup.Arn}:*"
+
+  Function:
+    Type: AWS::Lambda::Function
+    DependsOn: LogGroup
+    Properties:
+      FunctionName: !Ref FunctionName
+      Description: Matches the reunion form and recovered facts to the family tree; counts, ids and labels only (HFY-TSK-448)
+      Runtime: nodejs22.x
+      Handler: handler.handler
+      Architectures: [x86_64]
+      MemorySize: 1024
+      Timeout: 120
+      Role: !GetAtt Role.Arn
+      Code: { S3Bucket: !Ref CodeBucket, S3Key: !Ref CodeKey }
+      Environment:
+        Variables:
+          INTAKE_BUCKET: !Ref IntakeBucket
+          SITE_BUCKET: !Ref SiteBucket
+
+Outputs:
+  IntakeBucketName: { Description: "Bucket for the form export (in/) and the review files (out/)", Value: !Ref IntakeBucket }
+  FunctionName: { Description: "Invoke with aws lambda invoke", Value: !Ref Function }

@@ -613,8 +613,23 @@ if python3 -c 'import yaml' 2>/dev/null; then
   if (cd "$HERE" && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -q test_mcp_edge401_stack 2> "$T/py3.out"); then ok; else fail "test_mcp_edge401_stack.py"; cat "$T/py3.out" >&2; fi
 fi
 if command -v cfn-lint >/dev/null; then
-  if cfn-lint "$ROOT/infrastructure/cloudformation/app-stack.yaml" "$ROOT/infrastructure/cloudformation/edge-gate-stack.yaml" "$ROOT/infrastructure/mcp-edge401.us-east-1.yaml" > "$T/lint.out" 2>&1; then ok; else fail "cfn-lint"; cat "$T/lint.out" >&2; fi
+  if cfn-lint "$ROOT/infrastructure/cloudformation/app-stack.yaml" "$ROOT/infrastructure/cloudformation/edge-gate-stack.yaml" "$ROOT/infrastructure/mcp-edge401.us-east-1.yaml" "$ROOT/infrastructure/hfy-intake.yaml" > "$T/lint.out" 2>&1; then ok; else fail "cfn-lint"; cat "$T/lint.out" >&2; fi
 else echo "  (cfn-lint not installed: skipped)"; fi
+
+# ---------------------------------------------------------------------------------------------------------------------
+CURRENT="hfy-intake stack (HFY-TSK-448): private scratch bucket, read-only site data, counts-only function"
+INTAKE_TPL="$ROOT/infrastructure/hfy-intake.yaml"
+INTAKE_TXT="$(cat "$INTAKE_TPL")"
+contains "blocks every public access path" "$INTAKE_TXT" "BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true"
+contains "denies non-TLS transport" "$INTAKE_TXT" 'aws:SecureTransport": "false"'
+contains "expires everything after 30 days" "$INTAKE_TXT" "ExpirationInDays: 30"
+contains "log retention is 7 days" "$INTAKE_TXT" "RetentionInDays: 7"
+contains "nodejs22.x, 1024 MB, 120 s" "$INTAKE_TXT" "MemorySize: 1024"
+contains "timeout" "$INTAKE_TXT" "Timeout: 120"
+contains "site data is read-only under person/*" "$INTAKE_TXT" 's3:::${SiteBucket}/person/*'
+eq "no write action on the site bucket" "$(grep -c 'PutObject' "$INTAKE_TPL")" "1"
+eq "the template never names the app stack or a distribution" "$(grep -ciE 'cloudfront|hfy-app|DistributionId' "$INTAKE_TPL")" "0"
+eq "no 12-digit account id in the template" "$(grep -cE '(^|[^0-9])[0-9]{12}([^0-9]|$)' "$INTAKE_TPL")" "0"
 
 # ---------------------------------------------------------------------------------------------------------------------
 CURRENT="privacy and terms pages: the io-approved amendment (HFY-TSK-239)"
