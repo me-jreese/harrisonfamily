@@ -23,6 +23,7 @@ import { HttpError, logSafeError } from "./http.js";
 import { isMediaPublished } from "./media-visible.js";
 import { MODQ_OPEN, postAttachmentId } from "./moderation.js";
 import { storeView } from "./records/index.js";
+import { isPlaceholderPerson } from "./shared/placeholder.mjs";
 import { ATTR_ADDED_BY, ATTR_SOURCE, postIdOfSource } from "./media-origin.js";
 
 export const SECTIONS = Object.freeze(["media", "posts", "all"]);
@@ -73,6 +74,7 @@ export function buildCatalog({ heads, index, posts, hidden, viewer, base }) {
   for (const h of heads) {
     if (!isObj(h?.obj)) continue;
     if (h.class === "Person") {
+      if (isPlaceholderPerson(h.obj)) continue; // the unknown-parent placeholder is never listed, tagged or named (HFY-TSK-459)
       persons.set(h.handle, h);
       const gid = h.gramps_id ?? h.obj.gramps_id;
       if (gid) personByGid.set(gid, h);

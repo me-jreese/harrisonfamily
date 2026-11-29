@@ -146,6 +146,19 @@ describe("a stored birth day never reaches the index (AC2)", () => {
     expect(by(other.handle)).toMatchObject({ year: 1995, month: 10, day: 14 });
   });
 
+  it("the unknown-parent placeholder (HFY-TSK-459) is no person row and no spouse of a marriage", () => {
+    const v = new StoreView();
+    const wed = event(2, 1, date(11, 10, 2007));
+    const mark = { _class: "Attribute", type: typ("AttributeType", 0, "hfy-placeholder"), value: "unknown-parent" };
+    v.put({ class: "Person", handle: h(3), version: 1, seq: 1, obj: person(3) });
+    v.put({ class: "Person", handle: h(4), version: 1, seq: 2, obj: person(4, { attribute_list: [mark] }) });
+    v.put({ class: "Event", handle: wed.handle, version: 1, seq: 3, obj: wed });
+    v.put({ class: "Family", handle: h(1001), version: 1, seq: 4, obj: family(1, { father_handle: h(3), mother_handle: h(4), event_ref_list: [ref(wed.handle)] }) });
+    const { events, persons } = rowsFromView(v, { nowYear: 2027 });
+    expect(persons.map((p) => p.grampsId)).toEqual(["ITEST3"]);
+    expect(events[0].participants.map((p) => p.grampsId)).toEqual(["ITEST3"]);
+  });
+
   it("a date in another calendar is not read as a Gregorian day", () => {
     const v = new StoreView();
     const d = event(1, 13, date(12, 10, 2002, { calendar: 1 }));

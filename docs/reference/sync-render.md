@@ -160,6 +160,28 @@ Metrics, namespace `HFY/SyncRender`, each a count the stack's alarms read: `Rend
 
 The log line holds the two counts and nothing else.
 
+## The unknown-parent placeholder
+
+io's ruling of 2026-11-28 (HFY-TSK-459): when a second parent cannot be determined for someone with several families, the Gramps tree gets a new family whose other parent is a placeholder person named `Unknown Unknown`. The site shows only the known parent, in every view. The placeholder exists in the store and nowhere else.
+
+A person is a placeholder when:
+
+1. **The attribute rule (primary).** Its `attribute_list` holds a custom attribute of type `hfy-placeholder` with the value `unknown-parent` (case-insensitive; an attribute marked private still counts).
+2. **The fallback.** Its given name and its surname are both exactly `Unknown`, it has no event, no parent family, and at most one family of its own.
+
+`hfygramps/render/placeholder.py` (`is_placeholder_person`, `hide_placeholders`) applies it when the renderer's `Store` is built, before anything is derived, so one rule covers every output:
+
+- no `person/<id>.json`, no entry in `person/index.json` or `person/search-index.json`, no media region tag, and no `mergedInto` stub for it (it is not a live person with a page);
+- in a family, the placeholder's slot (`father` or `mother`) is `null` and its place in `children` is dropped; the other parent and the children stay, and each child keeps its link to the known parent. A person's `familyTree.spouseFamilies` entry for that family has one parent;
+- an association (`person_ref_list`) to a placeholder is dropped;
+- the render outbox never lists it in `changed_people` or `deleted_people`, so nobody is notified about a person the site does not show.
+
+The report counts only: `counts.placeholders_hidden` in `render/reports/<seq>.json` and in `SYNC#RENDER.last_pass`, and `RenderReport.placeholders_hidden` in the pure render. A store with no placeholder renders byte for byte as before.
+
+The same rule, in `shared/placeholder.mjs` (`isPlaceholderPerson`, `stripPlaceholders`), is applied to the other consumers of the store view: `hfy-graph-render` strips the placeholder before it projects `person/graph.json` and the face crops, so a union keeps the known parent as its only partner (result field `hidden_placeholders`), and the On this day record-store source leaves it out of its person rows and out of a marriage's participants. The two implementations must agree; `gramps/tests/unit/test_render_placeholder.py`, `graph/test/placeholder.test.mjs` and `shared/placeholder.test.mjs` pin each.
+
+The same rule covers the store readers of `hfy-api`, so "all views" holds. A direct read of a placeholder (`GET /api/records/Person/<handle>`, `/Person/by-id/<id>`, the edit bundle and the MCP tool `hfy_records_get`, which share `viewRecord` in `api/src/records/read.js`) answers `404 not_found` for a member and for an admin: the desktop Gramps is where it is seen. A Family read shows `father_handle` or `mother_handle` as `null` where the placeholder was, and the edit bundle's related people omit it. The relationship matcher's candidates, the admin duplicates list, the media browser catalogue (and so its tagging lists), the avatar lookup and the record-change fan-out (`peopleReached`) leave it out. `applyBatch` refuses, for every web origin (`self`, `admin`, `proposal`, `graduation`, `tag`, `moderation`), a write that creates a placeholder, turns a person into one, or changes, deletes or withdraws one: `403 placeholder_desktop_only` ([Sync errors](sync-errors.md)). The desktop origin is not affected, and `GET /api/sync/*` (the desktop pull) still carries it. A family that lists the placeholder as a parent stays an ordinary family write. Not covered: a ChildRef to a placeholder inside a family (a placeholder is a parent by design).
+
 ## Daily reconcile
 
 On a scheduled run, at most once every 24 hours (or on `{"reconcile": true}`), the pass compares the view with the heads: for every class, each head in `GSI1 RECS#<Class>` against the folded head (deleted flag, version, and the sha256 of `obj_json` against the head's `hash`). A head newer than the view's seq is skipped. Each suspect is re-read with a strongly consistent `BatchGetItem` before it counts, because the GSI is eventually consistent. Confirmed differences raise `HeadMismatch`. The stack has no daily rule of its own; the 15-minute schedule carries it.

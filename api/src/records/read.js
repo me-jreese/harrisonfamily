@@ -17,6 +17,7 @@ import { HttpError, json, logSafeError } from "../http.js";
 import { serverSwitch } from "../features.js";
 import { CLASSES, getAlias } from "../sync/store.js";
 import { backrefs, byGrampsId, get } from "./index.js";
+import { isPlaceholderPerson } from "../shared/placeholder.mjs";
 import { applyModOverlay, collectModTargets, hiddenBadges, recordHidden } from "./mod-overlay.js";
 
 export { applyModOverlay, collectModTargets, recordHidden };
@@ -96,6 +97,19 @@ export async function loadMods(ctx, targets) {
   return mods;
 }
 
+/** A Family with its placeholder parent (if any) emptied: father_handle or mother_handle becomes null. Two consistent reads at most. */
+async function withoutPlaceholderParents(ctx, obj) {
+  if (!isObj(obj)) return obj;
+  let out = obj;
+  for (const field of ["father_handle", "mother_handle"]) {
+    const handle = obj[field];
+    if (typeof handle !== "string" || !handle) continue;
+    const parent = await get(ctx, "Person", handle);
+    if (parent && isPlaceholderPerson(parent.obj)) out = { ...out, [field]: null };
+  }
+  return out;
+}
+
 // ---- the viewer and the whole view ---------------------------------------------------------------------------------------
 /** The viewer's own Person as { handle, obj } when exactly one live Person has the viewer's gramps_id (the session sub), else null. */
 const ownCache = new WeakMap(); // actor object -> Promise: the gate and the handler of one request share one lookup
@@ -132,6 +146,10 @@ const ownTargetsOf = (own) => new Set([
  * hfy_records_get call it.
  */
 export async function viewRecord(ctx, actor, rec) {
+  // The unknown-parent placeholder is not a record to anyone on the web, an admin included (HFY-TSK-459): the desktop Gramps is the place to see it.
+  // A family shows only its known parent.
+  if (rec.class === "Person" && isPlaceholderPerson(rec.obj)) return null;
+  if (rec.class === "Family") rec = { ...rec, obj: await withoutPlaceholderParents(ctx, rec.obj) };
   const viewer = { id: actor.id, admin: actor.admin === true };
   if (!viewer.admin) {
     const own = await ownPerson(ctx, actor);

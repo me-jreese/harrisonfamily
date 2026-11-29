@@ -53,6 +53,7 @@ import { createStoreView } from "../sync/view.js";
 import { createRecordGuard } from "./guard.js";
 import { editingOn } from "./edit-bundle.js";
 import { backrefs, get, storeView } from "./index.js";
+import { isPlaceholderPerson } from "../shared/placeholder.mjs";
 import { collectRefs } from "./semantics.js";
 import { deepClone, hashObject, keySegment } from "./ops.js";
 import { findDuplicatePairs, summarizePerson } from "./duplicates.js";
@@ -406,7 +407,7 @@ export async function adminDuplicatesList(c) {
   if (offset < 0) throw invalid([{ pointer: "/cursor", detail: "cursor is the one a previous page returned" }]);
   const view = await storeView(c.store);
   const events = (h) => { const e = view.heads.get(`Event:${h}`); return e && !e.deleted ? e.obj : undefined; };
-  const people = view.live().filter((h) => h.class === "Person");
+  const people = view.live().filter((h) => h.class === "Person" && !isPlaceholderPerson(h.obj)); // never the unknown-parent placeholder (HFY-TSK-459)
   const gid = new Map(people.map((h) => [h.handle, gidOf(h.obj)]));
   const nowYear = new Date(c.store.now()).getUTCFullYear();
   const shown = new Set();

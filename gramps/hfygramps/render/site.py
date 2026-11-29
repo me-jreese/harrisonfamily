@@ -54,6 +54,7 @@ class RenderReport:
     region_notes_published: int = 0
     region_notes_withheld: int = 0
     excluded_places: int = 0
+    placeholders_hidden: int = 0
     tag_counts: Dict[str, int] = field(default_factory=dict)
 
 
@@ -143,7 +144,7 @@ def render(
     made from the entry's current checksum."""
     gate = text_gate if text_gate is not None else default_text_gate
     store = Store(objects)
-    report = RenderReport(excluded_places=len(store.excluded_places))
+    report = RenderReport(excluded_places=len(store.excluded_places), placeholders_hidden=store.placeholders_hidden)
     files: Dict[str, bytes] = {}
     files_info = media_files or {}
     media_ext = {

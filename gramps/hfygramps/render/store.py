@@ -11,6 +11,7 @@ import copy
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Set, Tuple, Union
 
 from . import places as place_rules
+from .placeholder import hide_placeholders
 
 #: Gramps class name -> the table name the transforms use.
 TABLES = {
@@ -53,6 +54,8 @@ class Store:
             if table is None or not isinstance(handle, str) or not handle:
                 continue
             self._tables[table][handle] = copy.deepcopy(dict(obj))
+        # The unknown-parent placeholder is never rendered, and what pointed at it is re-pointed (placeholder.py, HFY-TSK-459).
+        self.placeholders_hidden: int = hide_placeholders(self._tables["person"], self._tables["family"])
         # Street-level and home-like places never reach the site, and what pointed at them is re-pointed (places.py).
         self.excluded_places: Set[str] = place_rules.apply_place_exclusions(
             self._tables["place"], self._tables["event"].values()

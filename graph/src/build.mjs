@@ -9,6 +9,7 @@ import { GraphError } from './errors.mjs';
 import { geocodePlaces } from './geocode.mjs';
 import { computeGenerations } from './generations.mjs';
 import { computeLayout } from './layout.mjs';
+import { stripPlaceholders } from '../../shared/placeholder.mjs';
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 export const BUILDER = `hfy-graph@${pkg.version}`;
@@ -56,6 +57,9 @@ export function buildFamilyGraph(objects, opts = {}) {
   const now = resolveNow(opts.now);
   const generatedAt = opts.generatedAt ?? isoSeconds(now);
   const warnings = new Warnings();
+  // The unknown-parent placeholder is never in the graph; a union it belonged to keeps the known parent alone (HFY-TSK-459).
+  const stripped = stripPlaceholders(objects);
+  objects = stripped.objects;
   const { people, unions, places: projected, events, photoEdges, faceJobs } = projectRecords(objects, {
     maxYear: now.getUTCFullYear(),
     warnings,
@@ -104,7 +108,7 @@ export function buildFamilyGraph(objects, opts = {}) {
     layout,
   };
   // geocode: per place, the source, the coordinates, and for a GeoNames match its geonameId, population and runner-up (local only)
-  const report = { builder: BUILDER, generatedAt, counts: graph.counts, warnings: warnings.toList(), geocode: geo.entries };
+  const report = { builder: BUILDER, generatedAt, counts: graph.counts, placeholdersHidden: stripped.hidden, warnings: warnings.toList(), geocode: geo.entries };
   return { graph, faceJobs, report };
 }
 

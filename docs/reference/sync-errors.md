@@ -63,6 +63,7 @@ The sync routes answer a flat body, `{error: "<code>", message, details?}`, with
 | 409 | `id_block_exhausted` | The website's ID block has no free number |
 | 409 | `renumber_blocked` | A person's Gramps ID cannot change (D35) |
 | 409 | `merges_disabled` | Person merges are held (`merges_enabled` is false, D51) |
+| 403 | `placeholder_desktop_only` | A web origin tried to create, mark, change or delete the unknown-parent placeholder person (HFY-TSK-459); only the desktop does |
 | 409 | `assign_desktop_only` | Only the desktop assigns a Gramps ID to an object that has none |
 | 410 | `gap_too_large` | The change feed cannot cover the gap; do a full pull |
 | 413 | `batch_too_large` | The batch or an object is over the size limit (D40) |

@@ -13,6 +13,7 @@
 import { storeView } from "../records/index.js";
 import { getSyncHead } from "../sync/store.js";
 import { scanText } from "../shared/privacy-guard.mjs";
+import { placeholderHandles } from "../shared/placeholder.mjs";
 import { TYPE } from "./build.js";
 
 const ROLE_PRIMARY = 1;
@@ -99,7 +100,10 @@ export function rowsFromView(view, { nowYear }) {
   const personById = new Map();
   const personByHandle = new Map();
   const persons = [];
+  // The unknown-parent placeholder is no person here: no row, no event owner, and not a spouse of a family (HFY-TSK-459).
+  const hidden = placeholderHandles(obj("Person").map((h) => ({ ...h.obj, handle: h.handle })));
   for (const h of obj("Person")) {
+    if (hidden.has(h.handle)) continue;
     const grampsId = str(h.obj.gramps_id || h.gramps_id);
     const displayName = nameOf(h.obj);
     if (!grampsId || !displayName) continue;
@@ -145,7 +149,7 @@ export function rowsFromView(view, { nowYear }) {
   for (const h of obj("Family")) {
     const fam = h.obj;
     const spouse = (handle, role) => {
-      if (typeof handle !== "string" || !handle) return null;
+      if (typeof handle !== "string" || !handle || hidden.has(handle)) return null;
       const known = personByHandle.get(handle);
       return { grampsId: known ? known.grampsId : `h:${handle}`, role };
     };

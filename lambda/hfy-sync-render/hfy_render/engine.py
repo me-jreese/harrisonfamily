@@ -26,6 +26,7 @@ from .keys import DATA_PREFIXES, is_owned_key
 from .privacy import PrivacyChecker
 from .view import CLASSES, StoreView, closure_from, people_of, reverse_refs, sha256_hex
 from hfygramps.render import site, thumbs as thumbs_mod
+from hfygramps.render.placeholder import is_placeholder_person
 
 MODES = ("off", "shadow", "live")
 SESSION_QUIET_SECONDS = 600
@@ -414,6 +415,7 @@ class Engine:
             "written": len(written), "deleted": len(deleted), "unchanged": len(desired) - len(plan.writes),
             "blocked": len(blocked), "refused_deletes": len(plan.refused), "exempt_deletes": len(plan.exempt_deletes),
             "foreign": len(plan.foreign), "pruned": len(pruned), "files": len(desired),
+            "placeholders_hidden": rendered.report.placeholders_hidden,
         }
         self._report(mode, seq, counts, written, deleted, blocked, plan, now)
 
@@ -749,6 +751,19 @@ class Engine:
             for t in view.touched.values():
                 if t.key[0] == "Person" and t.key not in objects and t.gramps_id and t.gramps_id not in live_ids:
                     deleted_people.add(t.gramps_id.strip())
+            # The unknown-parent placeholder has no page, so nobody is told it changed or went away (HFY-TSK-459).
+            hidden_ids = {gid_of(k) for k, o in objects.items() if k[0] == "Person" and is_placeholder_person(o)}
+            for t in view.touched.values():
+                if t.key[0] == "Person" and t.prev_json:
+                    try:
+                        prev = json.loads(t.prev_json)
+                    except ValueError:
+                        continue
+                    if isinstance(prev, dict) and is_placeholder_person(prev):
+                        hidden_ids.add((t.gramps_id or "").strip())
+            hidden_ids.discard("")
+            changed -= hidden_ids
+            deleted_people -= hidden_ids
         item: Dict[str, Any] = {
             "PK": "SYNC#RENDERED", "SK": seq_key(seq), "entity": "rendered",
             "seq_from": 1 if baseline else prev_seq + 1, "seq_to": seq, "baseline": baseline,

@@ -38,6 +38,7 @@ import { completeAssignments, isAssignment, isWebAssignment, mintIds, policyOf, 
 import { keepWebsiteMediaPath } from "./media-path.js";
 import { defaultValidate, isFullValidator } from "./validator.js";
 import { createStoreView } from "./view.js";
+import { isPlaceholderPerson } from "../shared/placeholder.mjs";
 
 export { SyncError };
 
@@ -167,6 +168,22 @@ const wire = (op) => {
 };
 
 // ---- gate ------------------------------------------------------------------------------------------------------------
+/**
+ * The unknown-parent placeholder (HFY-TSK-459) is made and edited in the desktop Gramps only. A web origin (self, admin, proposal, graduation, tag,
+ * moderation) never creates one, never turns a person into one, and never changes, deletes or withdraws one. A family that lists it as a parent is
+ * an ordinary family write and stays allowed.
+ */
+function assertNoWebPlaceholderWrite(ops, heads, origin) {
+  if (!WEB_ORIGINS.includes(origin)) return;
+  for (const op of ops) {
+    if (op.class !== "Person" || op.op === "marker") continue;
+    const prev = parseHead(heads.get(`${op.class}#${op.handle}`));
+    if ((op.obj && isPlaceholderPerson(op.obj)) || (prev && prev.deleted !== true && isPlaceholderPerson(prev.obj))) {
+      throw new SyncError(403, "placeholder_desktop_only", "that record is kept in the desktop Gramps only");
+    }
+  }
+}
+
 /**
  * The store gate, evaluated against SYNC#HEAD inside every call (review SI-36, DL-09). Until the seed completes, every origin but
  * `seed` is refused (503 store_not_seeded); while `writes_enabled` is false every origin, the seed included, is refused
@@ -391,6 +408,7 @@ export async function applyBatch(ctx, req) {
     // A desktop Media update that blanks the path of a Media whose head holds one keeps the stored path (media-path.js, HFY-TSK-410).
     // Decided here, from the head, before the validators run, so what they check and what is stored is the same object.
     const ops = keepWebsiteMediaPath(minted, heads, origin);
+    assertNoWebPlaceholderWrite(ops, heads, origin);
     const gidWanted = new Map();
     for (const o of ops) {
       if (o.op === "marker" || o.class === "Tag") continue;
