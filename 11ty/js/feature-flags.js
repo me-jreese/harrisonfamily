@@ -19,6 +19,10 @@
         "js": "8e428a5d",
         "css": "e9be417d"
       },
+      "bulk-edit": {
+        "js": "b6058343",
+        "css": "057b00ae"
+      },
       "chat": {
         "js": "6fd62586",
         "css": "0bc02cef"
@@ -28,7 +32,7 @@
         "css": "b2ecf4e0"
       },
       "editor": {
-        "js": "c0dd28e1",
+        "js": "5d3e3941",
         "css": "4cd750ae"
       },
       "family": {
@@ -36,7 +40,7 @@
         "css": "e52fd206"
       },
       "family-entry": {
-        "js": "11df9b74",
+        "js": "15b81abd",
         "css": "978fbe15"
       },
       "follow": {
@@ -64,7 +68,7 @@
         "css": "db0a7c87"
       },
       "life-dates-queue": {
-        "js": "c0751eb4",
+        "js": "9e2c154d",
         "css": "ea3388ce"
       },
       "links-editor": {
@@ -72,7 +76,7 @@
         "css": "a475a3dd"
       },
       "media-browser": {
-        "js": "2d390554",
+        "js": "dbc726cb",
         "css": "fbd55387"
       },
       "media-carousel": {
@@ -84,7 +88,7 @@
         "css": "c3d2737a"
       },
       "my-posts": {
-        "js": "3f13b27c",
+        "js": "58828271",
         "css": "3d97e51e"
       },
       "notifications": {
@@ -96,7 +100,7 @@
         "css": "65c4c96f"
       },
       "person": {
-        "js": "db70434f",
+        "js": "4ce51111",
         "css": "bd2a5788"
       },
       "person-add-photo": {
@@ -120,7 +124,7 @@
         "css": "b4b1459b"
       },
       "posts": {
-        "js": "e1970c03",
+        "js": "5dfe67ee",
         "css": "105346a6"
       },
       "record-moderation": {
@@ -128,7 +132,7 @@
         "css": "5b548e69"
       },
       "review": {
-        "js": "0cb35d54",
+        "js": "d001a9e8",
         "css": "9545b73d"
       },
       "search": {
@@ -136,7 +140,7 @@
         "css": "9e007813"
       },
       "settings": {
-        "js": "23424cab",
+        "js": "a031c628",
         "css": "be4f0b90"
       },
       "shell": {
@@ -148,7 +152,7 @@
         "css": "c249f04c"
       },
       "tree": {
-        "js": "446fe9f6",
+        "js": "3af2d6f4",
         "css": "894963fd"
       }
     },
@@ -1044,6 +1048,12 @@
     }
   });
 
+  // HFY-TSK-446: lifeStateV1 mounts the admin bulk-edit island on the static /me/bulk-edit/ chooser and its /deceased/ and /living/ paste-list pages. With the flag off
+  // the bundle is not requested and each page keeps its "not available yet" line (HFY-R8); the island asks /api/me itself and shows a non-admin one line.
+  resolveFlags().then((flags) => {
+    if (flags.lifeStateV1 !== true || !/^\/me\/bulk-edit\/(deceased\/|living\/)?(index\.html)?$/.test(window.location.pathname)) return;
+    loadIsland("bulk-edit", { onError() { /* the pages keep their "not available yet" note */ } });
+  });
   // HFY-TSK-279: the admin-sync island fills the static /admin/sync/ page (sync status and conflict decisions for hfy-admin and gramps-owner). With syncStatusV1
   // off the bundle is not requested and the page keeps its "not available yet" line (HFY-R8); the island shows anyone else the standard not-allowed line.
   resolveFlags().then((flags) => {

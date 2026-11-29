@@ -23,6 +23,8 @@ export const ROWS = [
   { id: "requests", label: "family requests", href: "/me/requests/", line: "nobody waiting", admin: true, flag: "accessRequests" },
   // admins with moderationV1 (HFY-TSK-192): the moderation queue
   { id: "moderation", label: "moderation", href: "/me/moderation/", line: "what's hidden, and what's been asked of its author", admin: true, flag: "moderationV1" },
+  // admins with lifeStateV1 (HFY-TSK-446): the two paste-list pages that mark people confirmed living or confirmed deceased
+  { id: "bulk-edit", label: "bulk edit", href: "/me/bulk-edit/", line: "mark a list of people as confirmed living or deceased", admin: true, flag: "lifeStateV1" },
   { id: "sign-in", label: "sign-in and devices", href: "/auth/link", line: "google, password, face or fingerprint" }
 ];
 export const SIGN_OUT = "sign out";
@@ -54,10 +56,10 @@ export const visibleRows = (rows, flags, me) => rows.filter((row) => {
 /** The row's dim line: the count for "family requests", else its own. */
 export const lineOf = (row, me) => (row.id === "requests" ? waitingLine(waitingCount(me)) : row.line);
 
-/** GET /api/me for the admin rows, asked only when a flag-gated admin row could show (accessRequests or moderationV1 on), so the hub costs nothing more otherwise. */
+/** GET /api/me for the admin rows, asked only when a flag-gated admin row could show (accessRequests, moderationV1 or lifeStateV1 on), so the hub costs nothing more otherwise. */
 function useAdminMe(flags) {
   const [me, setMe] = useState(undefined);
-  const need = flags.accessRequests === true || flags.moderationV1 === true;
+  const need = flags.accessRequests === true || flags.moderationV1 === true || flags.lifeStateV1 === true;
   useEffect(() => {
     if (!need) return undefined;
     let live = true;
