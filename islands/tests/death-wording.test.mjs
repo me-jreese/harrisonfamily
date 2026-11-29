@@ -114,7 +114,7 @@ test("table: person state x search line, tree label, lifelines table", async () 
   assert.equal(g.person("I6").living, true, "the published flag is untouched");
   assert.equal(g.person("I4").living, true);
   const t = tableOf(g, { rows: ["I1", "I4", "I6", "I8"].map((id) => ({ type: "line", id, name: g.person(id).name, person: g.person(id) })) });
-  assert.deepEqual(t.map((r) => r.died), ["living", "not recorded", "year unknown", "1970"]);
+  assert.deepEqual(t.map((r) => r.died), ["living", "\u2014", "year unknown", "1970"]);
   assert.equal(markOf(g.person("I4"), 2026).ongoing, false, "no open line to today without a mark");
   assert.equal(markOf(g.person("I1"), 2026).ongoing, true);
   // search rows (the line a result shows is built from recorded years)
@@ -136,11 +136,12 @@ test("table: person state x search line, tree label, lifelines table", async () 
 test("table: life dates queue card wording by person state", () => {
   const row = { id: "I4", name: "Sam Example", kind: "death", bornYear: 1920 };
   assert.equal(cardMode(state(), row), "neutral", "no confirmed death: names no death");
-  assert.equal(ask(row, "neutral"), "add what you know about Sam Example");
+  assert.equal(ask(row, "neutral"), "what do you know about Sam Example's dates?");
   assert.doesNotMatch(ask(row, "neutral"), DEATH_WORDS);
   assert.equal(cardMode(state({ deceased: [{ person: "I4", at: "2022-02-02" }] }), row), "deceased");
   assert.equal(ask(row, "deceased"), "what year did Sam Example die?");
-  assert.equal(cardMode({ enabled: false }, row), "plain", "flag off: the queue keeps its wording (open conflict with P5-R11, reported)");
+  assert.equal(cardMode({ enabled: false }, row), "neutral", "flag off: still no death word");
+  assert.equal(cardMode(null, row), "neutral");
   assert.equal(cardMode(state(), { ...row, kind: "birth" }), "plain");
   assert.equal(ask({ ...row, kind: "birth" }, "plain"), "what year was Sam Example born?");
 });

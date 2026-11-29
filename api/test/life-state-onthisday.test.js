@@ -95,4 +95,32 @@ describe("On this day, explicit facts only", () => {
     expect(old.year).toHaveLength(5);
     expect(old.year[2].tone).toBe("celebrate");
   });
+
+  describe("burial rows (a burial record alone does not say the person died)", () => {
+    const burialEvent = (n) => ({ handle: `u${n}`, typeCode: TYPE.BURIAL, date: { year: 2017, month: 10, day: 13, modifier: 0, quality: 0 }, participants: [{ grampsId: `ITEST${n}`, role: "Primary" }], place: "", description: "", private: false });
+    const bsource = { async version() { return "etag-1"; }, async snapshot() { return { version: "etag-1", events: [burialEvent(4)], persons: [person(4, "living")] }; } };
+    const bw = (flags = { onThisDay: true, onThisDayDays: true, lifeStateV1: true }) => makeApi({ admins: [ADMIN], flags, clock: () => T0, extraDeps: { onThisDaySource: bsource, listMembers: async () => new Set(["ITEST4"]) } });
+
+    it("no mark, any flag: the burial row is suppressed (no 'remembering', no 'laid to rest' row)", async () => {
+      for (const flags of [{ onThisDay: true, onThisDayDays: true }, { onThisDay: true, onThisDayDays: true, lifeStateV1: true }, { onThisDay: true }]) {
+        expect((await items(bw(flags), token)).filter((i) => i.kind === "burial")).toEqual([]);
+      }
+    });
+
+    it("a confirmed-deceased mark brings the burial row back", async () => {
+      const w = bw();
+      expect((await w.call("POST", "/api/life-state/mark", { token: await signToken(ADMIN), body: { person: "ITEST4", state: "deceased" } })).status).toBe(200);
+      expect((await items(w, token)).filter((i) => i.kind === "burial").map((i) => i.id)).toEqual(["evt:u4"]);
+    });
+
+    it("withLifeState drops a burial item from the year, day and month lists unless the person has the deceased mark, and never edits the index", () => {
+      const b = (id, p) => ({ id, kind: "burial", year: 2017, month: 10, day: 13, tone: "remember", people: [{ grampsId: p, lifeState: "living" }] });
+      const idx = { year: [b("evt:1", "IA"), b("evt:2", "IB")], day: { "10-13": [b("evt:1", "IA"), b("evt:2", "IB")] }, month: { "10": [b("evt:1", "IA"), b("evt:2", "IB")] } };
+      const out = withLifeState(idx, { evidence: (id) => (id === "IB" ? { markedDeceased: "2020-01-01" } : undefined) });
+      expect(out.year.map((i) => i.id)).toEqual(["evt:2"]);
+      expect(out.day["10-13"].map((i) => i.id)).toEqual(["evt:2"]);
+      expect(out.month["10"].map((i) => i.id)).toEqual(["evt:2"]);
+      expect(idx.year).toHaveLength(2);
+    });
+  });
 });

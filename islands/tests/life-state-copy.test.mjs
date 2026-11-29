@@ -96,7 +96,7 @@ test("lifelines: an open line to today and the word 'living' only for a confirme
   assert.equal(markOf(g.person("I3"), 2026).ongoing, false, "an active member with no mark is a dot");
   assert.equal(markOf(g.person("I4"), 2026).ongoing, true);
   const rows = tableOf(g, { rows: ["I1", "I2", "I3", "I4"].map((id) => ({ type: "line", id, name: g.person(id).name, person: g.person(id) })) });
-  assert.deepEqual(rows.map((r) => r.died), ["not recorded", "not recorded", "not recorded", "living"]);
+  assert.deepEqual(rows.map((r) => r.died), ["\u2014", "\u2014", "\u2014", "living"]);
 });
 
 test("life dates line", () => {

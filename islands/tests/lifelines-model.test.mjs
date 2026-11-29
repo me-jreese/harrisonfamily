@@ -197,7 +197,7 @@ test("tableOf lists the same people as the lifelines, in order, with born, died 
   // HFY-TSK-447: the same person with no mark: no open line to today, no "living" word, no death word
   const bare = parseGraph(JSON.stringify(raw));
   const unmarked = tableOf(bare, buildLifelines(bare, "I8010", { today: TODAY })).find((r) => r.id === "I8031");
-  assert.equal(unmarked.died, "not recorded");
+  assert.equal(unmarked.died, "\u2014", "a missing death year is a dash, never a word");
   assert.equal(row(buildLifelines(fixture({ marked: false }), "I8010", { today: TODAY }), "I8031").mark.ongoing, false);
   assert.ok(!living.events.some((e) => /^(born|died) in /.test(e)), "a living person gets no place event");
   assert.equal(t.find((r) => r.id === "I8033").born, "unknown");

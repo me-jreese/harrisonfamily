@@ -46,14 +46,36 @@ export const otdAuditId = (itemId) => `otd:${itemId}`;
  * death line to add: no death is recorded, so the builder made none). Age and activity evidence decide nothing. Every other item, and every birth line of a person published
  * as deceased, is served exactly as before: the index is never changed (it is shared and cached), the 110 and 100 year cutoffs and the residence rule of build.js and select.js
  * are untouched, and the published isLiving flag is not read here.
- * `evidence(personId)` returns { markedLiving, markedDeceased } (a date or undefined). It is asked for a birth item of a person not published as deceased.
+ * A burial item ("remembering", "laid to rest") is served only for a person with the confirmed-deceased mark: the builder makes one only when no death event exists, and a burial
+ * record alone does not say the person died (io, 2026-11-28), so otherwise the row is suppressed.
+ * `evidence(personId)` returns { markedLiving, markedDeceased } (a date or undefined). It is asked for a birth item of a person not published as deceased, and for a burial item.
  */
 export function withLifeState(index, { evidence }) {
-  const year = Array.isArray(index?.year) ? index.year : [];
-  if (!year.some(lifeCandidate)) return index;
+  const lists = (obj) => Object.values(obj && typeof obj === "object" ? obj : {}).flat();
+  const all = [...(Array.isArray(index?.year) ? index.year : []), ...lists(index?.day), ...lists(index?.month)];
+  if (!all.some(needsMarks)) return index;
+  const burialKept = (it) => {
+    const ev = evidence(it.people?.[0]?.grampsId) ?? {};
+    return sharedLifeStateDetail({ hasDeath: false, markedLiving: ev.markedLiving, markedDeceased: ev.markedDeceased }).reason === "marked-deceased";
+  };
   let changed = false;
+  const dateds = (obj) => {
+    if (!obj || typeof obj !== "object") return obj;
+    const out = {};
+    for (const [k, list] of Object.entries(obj)) {
+      const kept = (Array.isArray(list) ? list : []).filter((it) => !isBurial(it) || burialKept(it));
+      if (kept.length !== (Array.isArray(list) ? list.length : 0)) changed = true;
+      if (kept.length) out[k] = kept;
+    }
+    return out;
+  };
   const out = [];
-  for (const it of year) {
+  for (const it of Array.isArray(index?.year) ? index.year : []) {
+    if (isBurial(it)) {
+      if (burialKept(it)) out.push(it);
+      else changed = true;
+      continue;
+    }
     if (!lifeCandidate(it)) { out.push(it); continue; }
     const ev = evidence(it.people[0].grampsId) ?? {};
     const { reason } = sharedLifeStateDetail({ hasDeath: false, markedLiving: ev.markedLiving, markedDeceased: ev.markedDeceased });
@@ -62,9 +84,11 @@ export function withLifeState(index, { evidence }) {
     changed = true;
     out.push({ ...it, tone: "neutral" });
   }
-  return changed ? { ...index, year: out } : index;
+  if (!changed) return index;
+  return { ...index, year: out, ...(index.day ? { day: dateds(index.day) } : {}), ...(index.month ? { month: dateds(index.month) } : {}) };
 }
-/** A birth item of a person not published as deceased: the only items withLifeState may drop. */
+const isBurial = (it) => it?.kind === "burial";
+const needsMarks = (it) => lifeCandidate(it) || isBurial(it);
 const lifeCandidate = (it) => it?.kind === "birth" && Number.isInteger(it.year) && it.people?.[0]?.lifeState !== "deceased";
 
 const unavailable = () => new HttpError(503, "unavailable", "on this day is unavailable, try again later");
@@ -168,7 +192,8 @@ export function createOnThisDay({ ddb, cmds, table, actor, now = () => Date.now(
   async function lifeView(view, useMarks) {
     let snap = { confirmed: new Map(), deceased: new Map() };
     // The marks are read only when there is a birth line of a person not published as deceased; one load per container window.
-    if (!(Array.isArray(view?.year) ? view.year : []).some(lifeCandidate)) return view;
+    const dated = (o) => Object.values(o && typeof o === "object" ? o : {}).flat();
+    if (![...(Array.isArray(view?.year) ? view.year : []), ...dated(view?.day), ...dated(view?.month)].some(needsMarks)) return view;
     try {
       if (useMarks && typeof lifeSnapshot === "function") snap = await lifeSnapshot();
     } catch (e) {

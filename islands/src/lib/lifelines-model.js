@@ -245,7 +245,7 @@ export function branchesOf(model) {
 }
 
 const born = (p) => (p.birthYear == null ? "unknown" : `${p.yearApprox ? "about " : ""}${p.birthYear}`);
-const died = (p) => (p.lifeDeceased === true ? "year unknown" : p.living ? (p.lifeLiving === true ? LIVING_COPY : "not recorded") : p.deathYear == null ? "not recorded" : String(p.deathYear));
+const died = (p) => (p.lifeDeceased === true ? "year unknown" : p.living ? (p.lifeLiving === true ? LIVING_COPY : "\u2014") : p.deathYear == null ? "\u2014" : String(p.deathYear));
 
 /**
  * The table equivalent of the lifelines (the screen-reader path): one entry per line row, in the lifelines' own order, so the table lists exactly

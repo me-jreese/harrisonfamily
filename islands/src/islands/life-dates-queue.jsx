@@ -99,12 +99,6 @@ function Card({ row, handle, mode = "plain", onAdvance, onSkip }) {
             <button type="button" className="hfy-lq__btn" disabled={busy} onClick={onSkip} data-q="skip">{COPY.skip}</button>
             <button type="button" className="hfy-lq__btn" disabled={busy} onClick={onSkip} data-q="dontknow">{COPY.dontKnow}</button>
           </div>
-          {row.kind === "death" && mode === "plain" && (
-            <div className="hfy-lq__unk">
-              <button type="button" className="hfy-lq__btn hfy-lq__btn--quiet" disabled={busy} onClick={() => send({ unknown: true })} data-q="unknown">{COPY.unknownDeath}</button>
-              <span className="hfy-lq__note">{COPY.unknownNote}</span>
-            </div>
-          )}
         </>
       )}
     </form>
