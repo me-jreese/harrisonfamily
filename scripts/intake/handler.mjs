@@ -1,5 +1,5 @@
 // hfy-intake: summarizes and matches the reunion form export against the rendered family data, on AWS, so no agent reads a raw cell.
-// Event: { action: "summarize"|"match"|"decisions", ... } (shapes in docs/how-to/match-the-reunion-form-without-reading-it.md).
+// Event: { action: "summarize"|"match"|"decisions"|"plan", ... } (shapes in docs/how-to/match-the-reunion-form-without-reading-it.md).
 // RESPONSE AND LOGS: numbers, ids and category labels only. Never log, throw or return a cell value, name, email, place, note or the event payload.
 // Errors are fixed code strings. PII goes only into the out/ files of the intake bucket, which io reads.
 import { parseCsv } from "./csv.mjs";
@@ -16,6 +16,7 @@ import { ID_RE } from "./namelayer.mjs";
 import { norm, yearOf } from "./names.mjs";
 import { IntakeError, codeOf } from "./errors.mjs";
 import { createS3 } from "./s3.mjs";
+import { buildPlan, planCsvRows } from "./plan.mjs";
 
 const KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._/=-]{0,200}$/;
 const EMAIL_RE = /^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/;
@@ -258,13 +259,38 @@ async function runMatch({ s3, env, event }) {
     ...(event.compareLegacy === true ? { rulesDemoted: tel.rulesDemoted } : {}), ...(event.manualKey ? { manualRows, manualUnknownId } : {}) };
 }
 
-async function runDecisions({ s3, env, event }) {
-  const intake = bucketOf(env, "INTAKE_BUCKET");
-  const reviewKey = event.reviewKey === undefined ? OUT + "review.csv" : key(event.reviewKey);
-  const rows = parseCsv(await s3.getText(intake, reviewKey));
+/** The review file: its rows (header first), the header, and the indices of the row and status columns. The one reader of review.csv: `decisions` and `plan` both use it. */
+function readReview(text) {
+  const rows = parseCsv(text);
   const head = rows[0] || [];
   const iRow = head.indexOf("row"), iStatus = head.indexOf("status");
   if (iRow < 0) throw new IntakeError("review_header_mismatch");
+  return { rows, head, iRow, iStatus };
+}
+
+/** plan: reads the review rows whose status is "accept" and writes out/apply-plan.csv, a plan of what a later submit step would do. It changes nothing else. */
+async function runPlan({ s3, env, event }) {
+  const intake = bucketOf(env, "INTAKE_BUCKET");
+  const reviewKey = event.reviewKey === undefined ? OUT + "review.csv" : key(event.reviewKey);
+  const { rows, head } = readReview(await s3.getText(intake, reviewKey));
+  const records = rows.slice(1).map((r) => Object.fromEntries(head.map((h, i) => [h, r[i] ?? ""])));
+  // invitees.csv (written by `match`) lists the respondents and whether they are on the allowlist; a missing file is counted, not an error
+  let invitees = null;
+  try {
+    const ir = parseCsv(await s3.getText(intake, event.inviteesKey === undefined ? OUT + "invitees.csv" : key(event.inviteesKey)));
+    const ih = ir[0] || [];
+    if (ih.indexOf("email") < 0 || ih.indexOf("grampsId") < 0 || ih.indexOf("on_allowlist") < 0) throw new IntakeError("invitees_header_mismatch");
+    invitees = ir.slice(1).map((r) => Object.fromEntries(ih.map((h, i) => [h, r[i] ?? ""])));
+  } catch (e) { if (!(e instanceof IntakeError && e.code === "s3_not_found")) throw e; }
+  const plan = buildPlan(records, invitees);
+  await s3.putText(intake, OUT + "apply-plan.csv", toCsv(planCsvRows(plan.rows)), "text/csv");
+  return { reviewRows: records.length, ...plan.summary, planRows: plan.rows.length };
+}
+
+async function runDecisions({ s3, env, event }) {
+  const intake = bucketOf(env, "INTAKE_BUCKET");
+  const reviewKey = event.reviewKey === undefined ? OUT + "review.csv" : key(event.reviewKey);
+  const { rows, head, iRow, iStatus } = readReview(await s3.getText(intake, reviewKey));
   let wanted = null;
   if (event.acceptedRows !== undefined) {
     if (!Array.isArray(event.acceptedRows) || event.acceptedRows.length > 100000 || !event.acceptedRows.every((x) => Number.isInteger(x) && x > 0)) throw new IntakeError("bad_accepted_rows");
@@ -291,6 +317,7 @@ export function createHandler({ s3 = createS3(), env = process.env, log = consol
         res = summarize(rows);
       } else if (action === "match") res = await runMatch({ s3, env, event });
       else if (action === "decisions") res = await runDecisions({ s3, env, event });
+      else if (action === "plan") res = await runPlan({ s3, env, event });
       else throw new IntakeError("unknown_action");
       log(JSON.stringify({ intake: action, ...res }));
       return { ok: true, action, ...res };
