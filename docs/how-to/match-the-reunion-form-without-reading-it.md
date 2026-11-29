@@ -29,9 +29,9 @@ No agent ever reads the raw strings of the form responses or any full file of pe
    {"action": "match", "formKey": "in/form.csv", "factsKeys": ["in/facts-<name>.tsv"]}
    ```
 
-   The response is counts: rows; respondents `exact`, `probable`, `ambiguous` and `none`; diff items `same`, `new` and `conflict`; emails total, matched, already on the allowlist and new; `allowlistMissing` (`1` when the allowlist object does not exist and was read as empty, so every matched email counts as new); facts rows by status (`adds-death-date`, `same`, `conflict`, `new-person`, `ambiguous`, `no-match`, `other-event`).
+   The response is counts: rows; respondents `exact`, `probable`, `ambiguous` and `none`; diff items `same`, `new`, `conflict` and `adds-birth-year`; emails total, matched, already on the allowlist and new; `allowlistMissing` (`1` when the allowlist object does not exist and was read as empty, so every matched email counts as new); facts rows by status (`adds-death-date`, `same`, `conflict`, `new-person`, `ambiguous`, `no-match`, `other-event`, `conflict-source`); and `names`, the name-layer telemetry (numbers only, see [How names are matched](#how-names-are-matched)).
 5. Download the files from `out/` yourself (`aws s3 cp s3://<intake-bucket>/out/ . --recursive`). Do not hand them to an agent. They hold personal data and are for io only:
-   - `review.csv`: one row per thing to decide (`row`, `source`, `kind`, `form_value`, `tree_value`, `candidate_id`, `confidence`, `status`). Fill `status` with `accept` or `reject`.
+   - `review.csv`: one row per thing to decide (`row`, `source`, `kind`, `form_value`, `tree_value`, `candidate_id`, `confidence`, `status`, `why`, `covers`). Fill `status` with `accept` or `reject`. `why` lists the evidence labels of the match (for example `surname:exact+given:nickname+birth:equal`) and `covers` the number of source rows one fact review row stands for, because identical names in one source group resolve once and fan out.
    - `match.csv` (respondent row, Gramps ID, confidence), `invitees.csv` (email, Gramps ID, display name, on the allowlist, living), `gap.csv` (people mentioned who are not in the tree) and `allowlist-additions.json` (email to Gramps ID for matched respondents who are not on the allowlist).
 6. Send the decisions back, either by row number or by uploading the marked file and naming it:
 
@@ -45,6 +45,19 @@ No agent ever reads the raw strings of the form responses or any full file of pe
 
    Without `acceptedRows`, the rows whose `status` is `accept` are taken. The function writes `out/accepted.csv` and answers with the number of review rows, the number accepted and the number of unknown row numbers. The later fact-entry step reads `out/accepted.csv` on AWS too.
 7. Invoke with `aws lambda invoke --function-name hfy-intake --cli-binary-format raw-in-base64-out --payload '<json>' /dev/stdout`. The output is the counts above.
+
+## How names are matched
+
+Every name string goes through one layer, in this order ([`namelayer.mjs`](../../scripts/intake/namelayer.mjs), [`resolver.mjs`](../../scripts/intake/resolver.mjs)):
+
+1. Normalise: case, diacritics, quotes, doubled tokens and doubled token runs, honorifics and suffixes, placeholders (`n/a`, `na`, `no`, dashes, a trailing `N/A`). A Gramps ID in a name cell is a direct reference (`id:direct`). A bare four-digit year is not a name.
+2. Parse into given tokens, surname candidates and the rest. Surname-first with a comma, a surname chain (every token is a candidate), slash spelling alternatives, a parenthesis read as a year, a maiden or alias surname, a relation phrase (`wife of`, `husband of`, `spouse of`) or a note, quoted nicknames and initials. A name that can be read in several ways keeps all of them.
+3. Generate candidates: exact, phonetic (Soundex) and edit-distance surname variants, given-name nickname, initial and edit-distance variants. A surname alone never matches: a given name, an initial or a relation is always required.
+4. Score the evidence and record it as labels: surname `exact`, `alias`, `inherited` or `phonetic`; given `exact`, `nickname`, `initial` or `fuzzy`; birth year `equal`, `near` or `conflict`; death year `equal`; relation `spouse`, `child`, `parent` or `sibling`; `sex`. `exact` is a strong name plus a year or a relation, `probable` is a strong name alone or a first name with a year or relation, `ambiguous` is two candidates within one point or a birth year conflict, and `none` is the rest.
+5. Propagate context: the form's surname column and the matched parent and other parent give a given-only child its candidate surnames, and the people matched exactly in one source group (same `source_ref`) seed relation context for the group's other rows.
+6. Output: one resolution per distinct normalised name and context, fanned out to the source rows. A person matched by id is never `new-person`; a death year equal to the tree is `same`; two source rows that give different days of one death year are `conflict-source`; a child row that matches a tree child with no birth year is `adds-birth-year`.
+
+The `names` telemetry has `distinctStrings`, `classes`, `nonName`, `patterns` (strings parsed by each pattern), `layers` (strings whose class changed at each layer: `normalizeParse`, `candidates`, `scoring`, `context`), `features` (decisions each feature settled), `residual` (`none` and `ambiguous`), `direct`, `relationAnchored`, `contextRows` and `conflictSource`. Add `"compareLegacy": true` to the event to also run the previous classifier on every string: `names.legacy` then holds the number compared, the number that were `exact`, `exactLost` (previously exact strings that are no longer exact on the same person; the target is `0`) and the old-to-new class transitions.
 
 ## What this does not do
 
