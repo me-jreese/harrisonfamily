@@ -125,13 +125,13 @@ test("facts: the date settles the ambiguity when exactly one candidate fits; the
   assert.equal(by["new-person"], 2);
   assert.equal(out.ambiguousRows, 1, "c and f share a name and an empty parsed date: one row, two covers");
   const amb = s3.store.get("intake-test/out/review-ambiguous.csv");
-  assert.match(amb, /^row,source_group,string,event,parsed_date,candidate_ids,candidate_names,candidate_years,candidate_evidence,covers\r\n/);
+  assert.match(amb, /^row,source_group,string,event,parsed_date,candidate_ids,candidate_names,candidate_years,candidate_evidence,covers,rowKey\r\n/);
   assert.match(amb, /I0101;I0102;I0103;I0104/); assert.match(amb, /1861\/1879;1890\/1950;1919\/-;1936\/-/);
-  assert.match(amb, /,2\r?\n/);
+  assert.match(amb, /,2,[^,\r\n]+\r?\n/);
   const review = s3.store.get("intake-test/out/review.csv");
   assert.ok(!/ambiguous/.test(review), "no ambiguous row is written to review.csv");
   assert.equal(out.reviewRows, 1, "the two identical new-person rows from two sources are one row");
-  assert.match(review, /,2\r?\n/, "covers counts both sources");
+  assert.match(review, /,2,[^,\r\n]+\r?\n/, "covers counts both sources");
   const dt = out.dates;
   assert.ok(dt.strings >= 6 && dt.ambiguousResolved >= 4 && dt.gainedYear >= 1);
   assert.ok(dt.byShape["census-ages"].ambiguousResolved === 1 && dt.byShape["mdy-2digit"].ambiguousResolved === 1 && dt.byShape["month-day-year"].strings === 1);

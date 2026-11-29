@@ -112,7 +112,7 @@ test("facts: same death year is same; different days of one death year are confl
   assert.equal(by["new-person"], 1); assert.equal(by["no-match"], 2);
   assert.equal(out.names.conflictSource, 2);
   const review = s3.store.get("intake-test/out/review.csv");
-  assert.match(review, /^row,source,kind,form_value,tree_value,candidate_id,confidence,status,why,covers\r\n/);
+  assert.match(review, /^row,source,kind,form_value,tree_value,candidate_id,confidence,status,why,covers,rowKey\r\n/);
   assert.match(review, /fact:conflict-source[^\n]*I0004,conflict-source,,surname:/);
   const tel = out.names;
   for (const k of ["distinctStrings", "classes", "patterns", "layers", "features", "residual", "nonName", "legacy"]) assert.ok(k in tel, k);
@@ -129,7 +129,7 @@ test("facts: a source group seeds relation context for a given-only row; duplica
   assert.equal(out.names.contextRows, 1);
   assert.equal(out.facts.byStatus.same, 1); assert.equal(out.facts.byStatus["other-event"], 1); assert.equal(out.facts.byStatus["new-person"], 3);
   const rv = s3.store.get("intake-test/out/review.csv").split("\r\n").filter((l) => /new-person/.test(l));
-  assert.equal(rv.length, 1); assert.match(rv[0], /,3$/);
+  assert.equal(rv.length, 1); assert.match(rv[0], /,3,[^,]+$/);
 });
 
 test("form rows: a Gramps id cell is a direct reference", async () => {

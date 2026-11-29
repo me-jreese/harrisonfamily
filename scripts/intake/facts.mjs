@@ -36,15 +36,21 @@ function statusFor(p, ev, date, hasYear) {
   return { status: weak ? (Math.abs(y - py) <= tol ? "same" : "other-event") : "conflict", treeValue: String(py) };
 }
 
-/** Classifies one fact row through the name layer. `resolve` is the resolver's function, `ctx` the source group's relation context ({rel, key}) or null.
- *  opts: { noDate: skip the date evidence, override: { id } | { none: true } sets the person (a resolution from io) }.
- *  Returns { status, candidates:[person], cands, treeValue, why, cls, date, ev }. A person matched by id never becomes new-person; a bare year, a placeholder or a lone token is no-match. */
-export function classifyFact(tree, f, resolve, ctx = null, legacy = true, opts = {}) {
+/** The parsed date and the event class (birth, death, other) of a fact row: the same parse classifyFact uses, so a row key can carry the date before classification. */
+export function parseFactDate(f) {
   const ev = norm(f.event);
   const isBirth = /\b(birth|born|baptism|christening)\b/.test(ev) && !/death/.test(ev);
   const isDeath = /death|died|burial|buried/.test(ev);
   const event = isBirth ? "birth" : isDeath ? "death" : "other";
-  const date = parseDate(f.date_text, { person: f.person_as_written, noteYear: yearOf(f.note), event });
+  return { event, date: parseDate(f.date_text, { person: f.person_as_written, noteYear: yearOf(f.note), event }) };
+}
+
+/** Classifies one fact row through the name layer. `resolve` is the resolver's function, `ctx` the source group's relation context ({rel, key}) or null.
+ *  opts: { noDate: skip the date evidence, override: { id } | { none: true } sets the person (a resolution from io) }.
+ *  Returns { status, candidates:[person], cands, treeValue, why, cls, date, ev }. A person matched by id never becomes new-person; a bare year, a placeholder or a lone token is no-match. */
+export function classifyFact(tree, f, resolve, ctx = null, legacy = true, opts = {}) {
+  const { event, date } = parseFactDate(f);
+  const isBirth = event === "birth";
   const hasYear = date.year != null || !!date.alts;
   const anyYear = date.year ?? date.alts?.[1] ?? date.aliveYear ?? date.censusYear ?? yearOf(f.date_text);
   const w = splitFullName(f.person_as_written);
