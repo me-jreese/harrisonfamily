@@ -14,6 +14,10 @@ counts, and the tree is opened read-only and never changed.
 NO RAW STRINGS: everything this script prints is a fixed label or a number. It never prints a name, date, place, id, file
 name from the plan, or any value read from the tree or the plan. (The backup file name is generated here from the clock.)
 
+The apply is split in two (io's ruling, 2026-11-29). Part 1, `--apply --scope existing`, changes only people already in the tree and
+creates no Person and no Family. Part 2 is a review: `--propose-new <csv>` (dry run) writes every new Person the plan would create for
+io to approve or reject, and `--apply-new --review <csv>` creates only the approved ones. `--scope all` is the old all-in-one apply.
+
 The module imports without Gramps: the plan, date and key helpers are plain Python. Gramps is imported when a tree is opened.
 """
 import argparse
@@ -33,6 +37,21 @@ CLASSES = ("noop", "proposal-event", "proposal-correction", "new-relative", "new
 REQUIRED_COLUMNS = ("class", "kind")
 OLD_BIRTH_YEARS = 110
 
+SCOPES = ("existing", "all")
+REVIEW_COLUMNS = ("proposal_key", "status", "gramps_class", "given", "surname", "alternate_names", "gender", "is_placeholder", "events", "citations",
+                  "family_links", "plan_rows", "reason")
+REASON_LABELS = (("no-match", "no match: the name is not in the tree"), ("no-fit", "no same-name person fits"), ("tie", "same-name tie"),
+                 ("placeholder", "placeholder for an unknown parent"), ("family", "new family between people already in the tree"))
+
+
+class Deferred(Exception):
+    """The row needs a new Person or Family and the scope is existing: it is deferred to part 2."""
+
+
+class NotApproved(Exception):
+    """The row would create a person the review file does not approve."""
+
+
 SKIP_LABELS = (
     ("allowlist", "allowlist"), ("manual-other", "manual kind not applied here"),
     ("unclassifiable", "unclassifiable"), ("person-not-in-tree", "person id not in tree"),
@@ -40,6 +59,7 @@ SKIP_LABELS = (
     ("event-not-found", "event to correct not found"), ("exists-in-tree", "event already in tree"),
     ("same-in-tree", "same value already in tree"), ("competing", "competing values"), ("same-name-tie", "same-name tie"),
     ("parent-not-in-tree", "parent not in tree"), ("implausible", "value implausible for the person"), ("merge-refused", "merge refused by Gramps"),
+    ("not-approved", "proposal not approved"),
 )
 PARENT_KINDS = ("father_name", "mother_name", "father_year", "mother_year")
 EVENT_TYPES = {"residence": "Residence", "census": "Census", "baptism": "Baptism", "christening": "Christening", "christen": "Christening",
@@ -179,6 +199,11 @@ def _plan_sources(row):
     return [(k, pages[i] if i < len(pages) else (pages[0] if len(pages) == 1 else "")) for i, k in enumerate(keys)]
 
 
+def rownum(row):
+    """The plan row number: the plan's own `plan_row` column, else the position in the file."""
+    return str(row.get("plan_row") or row.get("_n") or "")
+
+
 def _flags(row):
     return set(f for f in (row.get("flags") or "").split("+") if f)
 
@@ -264,8 +289,17 @@ def _gramps():
 # ---------------------------------------------------------------- the engine
 
 class Engine(object):
-    def __init__(self, store, tag_name, today):
+    def __init__(self, store, tag_name, today, scope="all", approved=None, propose=False):
+        """scope existing: no Person and no Family is created, such rows raise Deferred. approved (a set of proposal keys): only those
+        people are created, the rest raise NotApproved. propose: record every creation in self.proposals (dry run overlay only)."""
         self.s, self.g, self.today, self.tag_name = store, store.g, today, tag_name
+        self.scope, self.approved, self.propose = scope, approved, propose
+        self.tie_creates = propose or approved is not None
+        self.proposals = collections.OrderedDict()
+        self.covers = collections.defaultdict(set)
+        self.seen_keys = set()
+        self.deferred_parent = set()
+        self.cur_rows = []
         self.stats = collections.Counter()
         self.tag = None
         self.index = {k: {} for k in ("person", "event", "family", "citation", "source")}
@@ -334,14 +368,42 @@ class Engine(object):
         if key is not None:
             self._mark(kind, obj, key)
         self.s.add(kind, obj)
+        if kind in ("person", "family"):      # the handle exists once the object is added
+            self.covers[obj.get_handle()].update(rownum(r) for r in self.cur_rows)
+            if key in self.proposals:
+                self.proposals[key]["handle"] = obj.get_handle()
         if key is not None:
             self.index[kind][key] = obj.get_handle()
         return obj
 
     def _touch(self, kind, obj):
         self.gen_cache.clear()
+        if kind in ("person", "family"):
+            self.covers[obj.get_handle()].update(rownum(r) for r in self.cur_rows)
         self._tag(obj)
         self.s.commit(kind, obj)
+
+    # -- the two parts: what may be created
+    def permit(self, kind, key, code, reason):
+        """True when the scope and the review allow creating this Person or Family. In scope existing nothing is created: raises Deferred."""
+        if self.scope == "existing":
+            raise Deferred()
+        if self.approved is not None and key not in self.approved:
+            return False
+        self.seen_keys.add(key)
+        if self.propose and key not in self.proposals:
+            self.proposals[key] = {"kind": kind, "code": code, "reason": reason, "handle": None}
+        return True
+
+    def authorize(self, kind, key, code, reason):
+        if not self.permit(kind, key, code, reason):
+            raise NotApproved()
+
+    def why(self, status, given, surname, lead=""):
+        """(code, reason) of a new person: why no existing person is used."""
+        code = "tie" if status == "tie" else "no-fit" if norm_name(given, surname) in self.tree_names else "no-match"
+        text = dict(REASON_LABELS)[code]
+        return code, (lead + "; " + text if lead else text)
 
     # -- dates
     def make_date(self, spec):
@@ -640,14 +702,14 @@ class Engine(object):
         self.index_name(p)
         return p
 
-    def new_family(self, father, mother):
+    def new_family(self, father, mother, key=None):
         f = self.g.Family()
         if father is not None:
             f.set_father_handle(father.get_handle())
         if mother is not None:
             f.set_mother_handle(mother.get_handle())
         f.set_relationship(self.g.FamilyRelType(self.g.FamilyRelType.UNKNOWN))
-        self._new("family", f)
+        self._new("family", f, key)
         self.stats["families"] += 1
         for parent in (father, mother):
             if parent is not None:
@@ -761,9 +823,9 @@ class Engine(object):
         self.s.commit("event", ev)
         self._touch("person", person)
 
-    def link_parent(self, anchor, fam, person, rel):
+    def link_parent(self, anchor, fam, person, rel, fkey=None):
         if fam is None:
-            fam = self.new_family(person if rel == "father" else None, person if rel == "mother" else None)
+            fam = self.new_family(person if rel == "father" else None, person if rel == "mother" else None, fkey)
             self.add_child(fam, anchor)
         else:
             (fam.set_father_handle if rel == "father" else fam.set_mother_handle)(person.get_handle())
@@ -802,6 +864,8 @@ class Engine(object):
             if ekey in self.index["event"]:
                 return "already"
             if parent is None:
+                if (pid, rel) in self.deferred_parent:
+                    raise Deferred()      # the name row of this parent is deferred, and this year goes with it
                 return skip("parent-not-in-tree")
             ab = self.life(anchor)[0]
             if ab and not 14 <= ab - year <= 60:
@@ -835,11 +899,22 @@ class Engine(object):
             return "applied"
         hint = {"anchor": anchor, "rel": "parent", "gender": anchor.MALE if rel == "father" else anchor.FEMALE}
         status, cand = self.resolve(given, surname, hint, exclude={anchor.get_handle()})
-        if status == "tie":
+        if status == "tie" and not self.tie_creates:
             return skip("same-name-tie")
+        lead = "new %s of %s" % (rel, pid)
+        fkey = make_key("family", "new", rkey)
+        try:
+            if status == "one":
+                if fam is None:     # the parent is in the tree, but linking them makes a new family
+                    self.authorize("family", fkey, "family", "new family: %s of %s is a person already in the tree" % (rel, pid))
+            else:
+                self.authorize("person", rkey, *self.why(status, given, surname, lead))
+        except Deferred:
+            self.deferred_parent.add((pid, rel))
+            raise
         if status == "one":
             self._mark("person", cand, rkey)
-            self.link_parent(anchor, fam, cand, rel)
+            self.link_parent(anchor, fam, cand, rel, fkey)
             self.stats["existing_same_name"] += 1
             return "applied"
         person = self.make_person(given, surname, "male" if rel == "father" else "female", rkey)
@@ -912,14 +987,21 @@ class Engine(object):
                     return "applied"
             fam = None
         status, cand = self.resolve(given, surname, hint, exclude={anchor.get_handle()})
-        if status == "tie":
+        if status == "tie" and not self.tie_creates:
             return skip("same-name-tie")
         gender = {"father": "male", "mother": "female"}.get(rel, "")
+        lead = "new %s of %s" % (rel, pid)
+        fkey = make_key("family", "new", key)
+        if unknown_parent and self.scope == "existing":
+            raise Deferred()
         if status == "one":
+            if rel == "spouse" or (rel == "child" and fam is None and not unknown_parent):   # the person is in the tree; the family is new
+                self.authorize("family", fkey, "family", "new family: the %s of %s is a person already in the tree" % (rel, pid))
             person = cand
             self._mark("person", person, key)
             self.stats["existing_same_name"] += 1
         else:
+            self.authorize("person", key, *self.why(status, given, surname, lead))
             person = self.make_person(given, surname, gender, key)
             if by:
                 ev = self.add_event(person, "person", self.etype("Birth"), self.make_date(DateSpec(by)), make_key("event", "birth", key), self.g.EventRoleType.PRIMARY)
@@ -929,20 +1011,26 @@ class Engine(object):
         elif rel == "child":
             if fam is None:
                 male = anchor.get_gender() != anchor.FEMALE
-                fam = self.new_family(anchor if male else None, None if male else anchor)
+                fam = self.new_family(anchor if male else None, None if male else anchor, fkey if status == "one" else None)
             self.add_child(fam, person)
         else:
             male = anchor.get_gender() != anchor.FEMALE
-            fam = self.new_family(anchor if male else person, person if male else anchor)
+            fam = self.new_family(anchor if male else person, person if male else anchor, fkey if status == "one" else None)
         self.s.commit("person", person)
-        self._touch("family", fam)
+        if fam is not None:
+            self._touch("family", fam)
         self._touch("person", anchor)
         return "applied"
 
     def unknown_parent_family(self, anchor, child, key):
         """The other parent of a child of an anchor with several families cannot be told: a NEW family with the anchor as the known
         parent and a NEW placeholder person (Unknown Unknown, marked hfy-placeholder = unknown-parent) as the other partner. The child's
-        relation to the placeholder is Unknown. Never one placeholder for two families; both carry the intake key."""
+        relation to the placeholder is Unknown. Never one placeholder for two families; both carry the intake key.
+        When the review does not approve the placeholder, the child is left without this family and the link is counted."""
+        pkey = make_key("placeholder", key)
+        if not self.permit("person", pkey, "placeholder", "placeholder for an unknown parent: %s has several families and the other parent of the child cannot be told" % anchor.get_gramps_id()):
+            self.stats["links_skipped"] += 1
+            return None
         placeholder = self.g.Person()
         name = self.g.Name()
         name.set_first_name("Unknown")
@@ -955,7 +1043,7 @@ class Engine(object):
         a.set_type(self.g.AttributeType((self.g.AttributeType.CUSTOM, PLACEHOLDER_ATTR)))
         a.set_value(PLACEHOLDER_VALUE)
         placeholder.add_attribute(a)
-        self._new("person", placeholder, make_key("placeholder", key))
+        self._new("person", placeholder, pkey)
         self.stats["persons"] += 1
         note = self.g.Note()
         note.set("placeholder for an unknown parent")
@@ -1058,7 +1146,7 @@ class Engine(object):
         person = self.s.get("person", self.index["person"][pkey]) if pkey in self.index["person"] else None
         if person is None:
             found, cand = self.resolve(given, surname, self.new_person_hint(rows))
-            if found == "tie":
+            if found == "tie" and not self.tie_creates:
                 for r in rows:
                     self.cur_row = r
                     skip("same-name-tie")
@@ -1068,6 +1156,7 @@ class Engine(object):
                 self.stats["existing_same_name"] += 1
                 status = "already"
             else:
+                self.authorize("person", pkey, *self.why(found, given, surname))
                 person = self.make_person(given, surname, "", pkey)
                 self.s.commit("person", person)
                 status = "applied"
@@ -1123,8 +1212,9 @@ def _dispatch(engine, row, skip):
     return engine.do_alias(row, skip)
 
 
-def process(engine, rows):
-    """Groups the rows, runs one transaction per group, then the merges, returns the counters."""
+def process(engine, rows, only=None):
+    """Groups the rows, runs one transaction per group, then the merges, returns the counters. `only` (a set of plan row numbers)
+    limits what runs to those rows (the apply of the approved proposals); every row is still read, so the family choice is the same."""
     res = collections.Counter()
     groups = collections.OrderedDict()
     merges = []
@@ -1176,19 +1266,43 @@ def process(engine, rows):
     for key, grp in groups.items():
         if key[0] == "p":
             engine.new_person_events[key[1]] = any(r.get("event_type") in ("Death", "Burial") for r in grp)
+    if only is not None:
+        merges = [r for r in merges if rownum(r) in only]
     total = len(groups) + (1 if merges else 0)
+
+    def guarded(rows_, fn, *args):
+        """Runs one step. A row that needs a new Person or Family in scope existing is deferred, a row that would create a person the
+        review does not approve is skipped; neither has changed anything yet (the check comes before the first edit)."""
+        engine.cur_rows = rows_
+        try:
+            return fn(*args)
+        except Deferred:
+            res["deferred"] += len(rows_)
+            engine.outcomes.extend((r, "deferred to part 2") for r in rows_)
+            return "deferred"
+        except NotApproved:
+            res["skip:not-approved"] += len(rows_)
+            engine.outcomes.extend((r, "skipped: not-approved") for r in rows_)
+            return "skipped"
+
     for n, (key, grp) in enumerate(groups.items(), 1):
+        if only is not None:
+            grp = [r for r in grp if rownum(r) in only]
+            if not grp:
+                continue
         with engine.s.txn("HFY intake apply: group %d of %d" % (n, total)):
             if key[0] == "n":
                 engine.cur_row = grp[0]
-                status = engine.do_new_person(grp, skip)
+                status = guarded(grp, engine.do_new_person, grp, skip)
+                if status == "deferred":
+                    continue
                 res["row:" + status] += len(grp)
                 if status != "skipped":
                     engine.outcomes.extend((r, "applied" if status == "applied" else "already applied") for r in grp)
                 continue
             for row in sorted(grp, key=_priority):
                 engine.cur_row = row
-                status = _dispatch(engine, row, skip)
+                status = guarded([row], _dispatch, engine, row, skip)
                 if status in ("applied", "already"):
                     res["row:" + status] += 1
                     engine.outcomes.append((row, "applied" if status == "applied" else "already applied"))
@@ -1196,7 +1310,7 @@ def process(engine, rows):
         with engine.s.txn("HFY intake apply: person merges"):
             for row in merges:
                 engine.cur_row = row
-                status = engine.do_merge(row, skip)
+                status = guarded([row], engine.do_merge, row, skip)
                 if status in ("applied", "already"):
                     res["row:" + status] += 1
                     engine.outcomes.append((row, "applied" if status == "applied" else "already applied"))
@@ -1205,6 +1319,7 @@ def process(engine, rows):
 
 def report(out, mode_apply, rows_n, res, engine):
     out("mode: %s" % ("apply" if mode_apply else "dry run"))
+    out("scope: %s" % engine.scope)
     out("rows read: %d" % rows_n)
     for c in CLASSES:
         out("class %s: %d" % (c, res["class:" + c]))
@@ -1219,6 +1334,8 @@ def report(out, mode_apply, rows_n, res, engine):
     out("new people whose name is in the tree but no same-name person fits (created, never merged): %d" % engine.stats["new_name_in_tree"])
     out("applied to existing same-name person: %d" % engine.stats["existing_same_name"])
     out("families created with an unknown parent: %d" % engine.stats["unknown_parent_families"])
+    out("rows deferred to part 2 (they need a new person or family): %d" % res["deferred"])
+    out("links skipped (the proposal is not approved): %d" % engine.stats["links_skipped"])
     out("rows applied: %d" % res["row:applied"])
     out("rows already applied: %d" % res["row:already"])
     for k, label in SKIP_LABELS:
@@ -1279,16 +1396,140 @@ def _debug():
         traceback.print_exc()
 
 
+def fmt_date(d):
+    """A date as the review file writes it: ISO-like, a leading about, before or after, or the text of a text-only date."""
+    if _is_text(d):
+        return d.get_text()
+    y, m, dd = d.get_year(), d.get_month(), d.get_day()
+    if not y:
+        return ""
+    word = {d.MOD_ABOUT: "about ", d.MOD_BEFORE: "before ", d.MOD_AFTER: "after "}.get(d.get_modifier(), "")
+    return word + "%04d" % y + ("-%02d" % m if m else "") + ("-%02d" % dd if m and dd else "")
+
+
+def date_precision(d):
+    if _is_text(d):
+        return "text"
+    return "day" if d.get_day() else "month" if d.get_month() else "year" if d.get_year() else ""
+
+
+def _cell(text):
+    return str(text).replace(";", ",").replace("\n", " ").strip()
+
+
+def proposal_table(engine):
+    """One list of cells per proposal (REVIEW_COLUMNS), read from the dry-run overlay after the plan ran in full: the people and
+    families the plan would create, with their events, citations and links, in Gramps terms."""
+    s = engine.s
+    keys = {v["handle"]: k for k, v in engine.proposals.items() if v["handle"]}
+
+    def ref(handle):
+        if handle in keys:
+            return keys[handle]
+        p = s.get("person", handle)
+        return p.get_gramps_id() if p is not None else ""
+
+    rows = []
+    for key, prop in engine.proposals.items():
+        h = prop["handle"]
+        if not h:
+            continue
+        covered = ";".join(sorted(engine.covers.get(h, ()), key=lambda x: (not x.isdigit(), int(x) if x.isdigit() else 0, x)))
+        if prop["kind"] == "family":
+            fam = s.get("family", h)
+            links = [("father:" + ref(fam.get_father_handle())) if fam.get_father_handle() else "", ("mother:" + ref(fam.get_mother_handle())) if fam.get_mother_handle() else ""]
+            links += ["child:" + ref(cr.ref) for cr in fam.get_child_ref_list()]
+            rows.append([key, "", "Family", "", "", "", "", "no", "", "", ";".join(x for x in links if x), covered, prop["reason"]])
+            continue
+        p = s.get("person", h)
+        pn = p.get_primary_name()
+        events, cites = [], []
+        for er in p.get_event_ref_list():
+            ev = s.get("event", er.ref)
+            d = ev.get_date_object()
+            events.append(_cell("%s:%s:%s" % (ev.get_type().xml_str(), fmt_date(d), date_precision(d))))
+            for ch in ev.get_citation_list():
+                cit = s.get("citation", ch)
+                src = s.get("source", cit.get_reference_handle())
+                c = _cell("%s:%s" % (src.get_title(), cit.get_page()))
+                if c not in cites:
+                    cites.append(c)
+        alts = [_cell("%s %s:%s" % (n.get_first_name(), n.get_surname(), n.get_type().xml_str())) for n in p.get_alternate_names()]
+        links = []
+        for fh in p.get_parent_family_handle_list():
+            f = s.get("family", fh)
+            links += ["child-of:" + ref(x) for x in (f.get_father_handle(), f.get_mother_handle()) if x]
+        for fh in p.get_family_handle_list():
+            f = s.get("family", fh)
+            other = f.get_mother_handle() if f.get_father_handle() == h else f.get_father_handle()
+            if other:
+                links.append("spouse-of:" + ref(other))
+            links += ["parent-of:" + ref(cr.ref) for cr in f.get_child_ref_list()]
+        gender = {p.MALE: "male", p.FEMALE: "female"}.get(p.get_gender(), "unknown")
+        placeholder = any(a.get_type().xml_str() == PLACEHOLDER_ATTR for a in p.get_attribute_list())
+        rows.append([key, "", "Person", pn.get_first_name(), pn.get_surname(), ";".join(alts), gender, "yes" if placeholder else "no", ";".join(events),
+                     ";".join(cites), ";".join(links), covered, prop["reason"]])
+    return rows
+
+
+def write_proposals(path, engine):
+    rows = proposal_table(engine)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(REVIEW_COLUMNS)
+        w.writerows(rows)
+    return rows
+
+
+def read_review(path):
+    """(approved keys, plan rows the approved ones cover, counts) from io's completed file. Only the status 'approved' (any case) counts;
+    a key whose rows are not all approved is not approved. Raises ValueError (fixed text) when the file is not a review file."""
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        reader = csv.DictReader(fh)
+        if any(c not in (reader.fieldnames or []) for c in ("proposal_key", "status", "plan_rows")):
+            raise ValueError("the review header is not recognized")
+        statuses = collections.defaultdict(list)
+        covered = collections.defaultdict(set)
+        for r in reader:
+            key = (r.get("proposal_key") or "").strip()
+            if key:
+                statuses[key].append((r.get("status") or "").strip().casefold())
+                covered[key].update(x.strip() for x in (r.get("plan_rows") or "").split(";") if x.strip())
+    approved = {k for k, v in statuses.items() if all(x == "approved" for x in v)}
+    rejected = {k for k, v in statuses.items() if k not in approved and "rejected" in v}
+    counts = {"approved": len(approved), "rejected": len(rejected), "undecided": len(statuses) - len(approved) - len(rejected)}
+    rows = set()
+    for k in approved:
+        rows |= covered[k]
+    return approved, rows, counts
+
+
+def report_proposals(out, rows, engine):
+    out("proposals written: %d" % len(rows))
+    out("proposed new people: %d" % sum(1 for r in rows if r[2] == "Person"))
+    out("of which placeholders for an unknown parent: %d" % sum(1 for r in rows if r[7] == "yes"))
+    out("proposed new families between people already in the tree: %d" % sum(1 for r in rows if r[2] == "Family"))
+    for code, label in REASON_LABELS:
+        out("proposed, %s: %d" % (label, sum(1 for k, v in engine.proposals.items() if v["code"] == code and v["handle"])))
+    out("plan rows covered by the proposals: %d" % len(set(x for r in rows for x in r[11].split(";") if x)))
+
+
 def run(argv, out=print, today=None):
     ap = argparse.ArgumentParser(prog="intake_apply.py", description=__doc__.split("\n")[0])
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--tree", help="tree name in the Family Trees manager")
     src.add_argument("--tree-path", help="tree directory (tests)")
     ap.add_argument("--plan", required=True, help="out/apply-plan.csv")
-    ap.add_argument("--backup-dir", help="directory for the .gramps backup written before --apply")
+    ap.add_argument("--backup-dir", help="directory for the .gramps backup written before --apply or --apply-new")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="count only; the default")
-    mode.add_argument("--apply", action="store_true", help="edit the tree")
+    mode.add_argument("--apply", action="store_true", help="edit the tree (needs --scope)")
+    ap.add_argument("--scope", choices=SCOPES, help="existing: change only people already in the tree, create no Person and no Family (part 1); all: everything. "
+                    "Required with --apply; a dry run without it reports both")
+    ap.add_argument("--propose-new", metavar="PATH", help="part 2, step 1 (a dry run): write the review CSV of every new person the plan would create")
+    ap.add_argument("--apply-new", action="store_true", help="part 2, step 2: create the people the --review file approves (needs --backup-dir)")
+    ap.add_argument("--review", metavar="PATH", help="io's completed review CSV, for --apply-new")
     ap.add_argument("--report", help="write a private CSV (plan row, class, kind, person ids, action) here; never inside the repository")
     ap.add_argument("--tag", default=DEFAULT_TAG)
     ap.add_argument("--today", help=argparse.SUPPRESS)
@@ -1296,17 +1537,38 @@ def run(argv, out=print, today=None):
         args = ap.parse_args(argv)
     except SystemExit as e:
         return EXIT_USAGE if e.code else EXIT_OK
-    if args.apply and not args.backup_dir:
-        out("refused: --apply needs --backup-dir")
+    real = args.apply or (args.apply_new and not args.dry_run)
+    if args.apply and not args.scope:
+        out("refused: --apply needs --scope existing or --scope all, so nothing is applied by accident")
         return EXIT_USAGE
-    if args.report and inside_repository(args.report):
-        out("refused: the report path is inside the repository")
+    if args.apply_new and (args.apply or args.scope or args.propose_new or not args.review):
+        out("refused: --apply-new takes --review and --backup-dir, and no --apply, --scope or --propose-new")
         return EXIT_USAGE
+    if args.review and not args.apply_new:
+        out("refused: --review belongs to --apply-new")
+        return EXIT_USAGE
+    if args.propose_new and (args.apply or args.scope):
+        out("refused: --propose-new is a dry run: no --apply or --scope")
+        return EXIT_USAGE
+    if real and not args.backup_dir:
+        out("refused: --apply and --apply-new need --backup-dir")
+        return EXIT_USAGE
+    for path, label in ((args.report, "report"), (args.propose_new, "proposal file"), (args.review, "review file")):
+        if path and inside_repository(path):
+            out("refused: the %s path is inside the repository" % label)
+            return EXIT_USAGE
     try:
         rows = read_plan(args.plan)
     except (OSError, ValueError, csv.Error, UnicodeDecodeError) as e:
         out("refused: %s" % ("the plan cannot be read" if not isinstance(e, ValueError) else "the plan header is not recognized"))
         return EXIT_USAGE
+    approved = only = review_counts = None
+    if args.apply_new:
+        try:
+            approved, only, review_counts = read_review(args.review)
+        except (OSError, ValueError, csv.Error, UnicodeDecodeError) as e:
+            out("refused: %s" % ("the review file cannot be read" if not isinstance(e, ValueError) else "the review header is not recognized"))
+            return EXIT_USAGE
     try:
         code, info = open_tree(args)
     except ImportError:
@@ -1323,25 +1585,38 @@ def run(argv, out=print, today=None):
         from gramps.gen.db.utils import make_database
         from gramps.gen.db.dbconst import DBMODE_R, DBMODE_W
         db = make_database("sqlite")
-        db.load(info, None, mode=DBMODE_W if args.apply else DBMODE_R)
+        db.load(info, None, mode=DBMODE_W if real else DBMODE_R)
     except Exception as e:  # never print the message: it can carry a path or a value
         _debug()
         out("failed: the tree could not be opened (%s)" % type(e).__name__)
         return EXIT_FAILED
     try:
-        if args.apply:
+        if real:
             from gramps.cli.user import User
             write_backup(db, args.backup_dir, User(auto_accept=True, quiet=True), out)
-        store = Store(db, args.apply, g)
-        engine = Engine(store, args.tag, today)
-        engine.prepare()
-        res = process(engine, rows)
-        report(out, args.apply, len(rows), res, engine)
+        scopes = [args.scope] if args.scope else ["all"] if (args.apply_new or args.propose_new) else list(SCOPES)
+        for scope in scopes:
+            engine = Engine(Store(db, real, g), args.tag, today, scope=scope, approved=approved, propose=bool(args.propose_new))
+            engine.prepare()
+            before = set(engine.index["person"]) | set(engine.index["family"])
+            res = process(engine, rows, only)
+            report(out, real, len(rows), res, engine)
+        if args.propose_new:
+            report_proposals(out, write_proposals(args.propose_new, engine), engine)
+            out("proposal file written: fill the status column (approved or rejected), then run --apply-new")
+        if args.apply_new:
+            out("review rows approved: %d" % review_counts["approved"])
+            out("review rows rejected: %d" % review_counts["rejected"])
+            out("review rows left undecided (not applied): %d" % review_counts["undecided"])
+            out("approved proposals already in the tree: %d" % sum(1 for k in approved if k in before))
+            out("approved proposals this plan no longer proposes: %d" % sum(1 for k in approved if k not in before and k not in engine.seen_keys))
         if args.report:
             write_report(args.report, engine)
             out("report written")
-        if args.apply:
+        if real:
             out("next: open Gramps, run Website sync > Check, then Apply. The add-on may hold some items; its status lists them.")
+        elif args.propose_new:
+            out("dry run: the tree was not changed.")
         else:
             out("dry run: the tree was not changed. Run again with --apply and --backup-dir to edit it.")
     except Exception as e:

@@ -167,7 +167,8 @@ if HAVE_GRAMPS:
 
         def run_cli(self, *extra):
             buf = []
-            code = ia.run(["--tree-path", self.tree, "--plan", self.plan, "--today", TODAY] + list(extra), out=buf.append)
+            scope = [] if "--scope" in extra else ["--scope", "all"]
+            code = ia.run(["--tree-path", self.tree, "--plan", self.plan, "--today", TODAY] + scope + list(extra), out=buf.append)
             text = "\n".join(buf)
             for s in FIXTURE_STRINGS:
                 self.assertNotIn(s.lower(), text.lower(), "the output carries a fixture value")
