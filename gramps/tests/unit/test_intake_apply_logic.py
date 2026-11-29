@@ -89,9 +89,49 @@ class Refusals(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             plan = os.path.join(d, "plan.csv")
             write_plan(plan, [])
-            code, out = self.run_cli(["--tree-path", d, "--plan", plan, "--apply"])
+            code, out = self.run_cli(["--tree-path", d, "--plan", plan, "--apply", "--scope", "all"])
             self.assertEqual(code, 64)
             self.assertIn("--backup-dir", out)
+
+    def test_apply_without_a_scope_is_refused(self):
+        """Nothing is applied by accident: --apply names its scope, even with a backup folder."""
+        with tempfile.TemporaryDirectory() as d:
+            plan = os.path.join(d, "plan.csv")
+            write_plan(plan, [])
+            code, out = self.run_cli(["--tree-path", d, "--plan", plan, "--apply", "--backup-dir", os.path.join(d, "bk")])
+            self.assertEqual(code, 64)
+            self.assertIn("--scope", out)
+            self.assertFalse(os.path.exists(os.path.join(d, "bk")))
+
+    def test_part_two_flag_combinations_and_repository_paths_are_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            plan = os.path.join(d, "plan.csv")
+            write_plan(plan, [])
+            base = ["--tree-path", d, "--plan", plan]
+            inside = os.path.join(os.path.dirname(SCRIPT), "..", "..", "must-not-exist.csv")
+            for extra in (["--apply-new", "--backup-dir", d],                                  # no --review
+                          ["--apply-new", "--review", os.path.join(d, "r.csv")],               # no --backup-dir
+                          ["--apply-new", "--review", os.path.join(d, "r.csv"), "--backup-dir", d, "--scope", "all"],
+                          ["--review", os.path.join(d, "r.csv")],                              # --review alone
+                          ["--propose-new", os.path.join(d, "p.csv"), "--apply", "--scope", "all", "--backup-dir", d],
+                          ["--propose-new", inside], ["--apply-new", "--review", inside, "--backup-dir", d]):
+                code, out = self.run_cli(base + extra)
+                self.assertEqual(code, 64, extra)
+                self.assertFalse(os.path.exists(inside))
+
+    def test_review_file_must_have_its_columns(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "r.csv")
+            with open(p, "w") as fh:
+                fh.write("proposal_key,status\nk1,approved\n")
+            with self.assertRaises(ValueError):
+                ia.read_review(p)
+            with open(p, "w") as fh:
+                fh.write("proposal_key,status,plan_rows\nk1,Approved,3;4\nk2,rejected,5\nk3,,6\nk4,approved,7\nk4,rejected,7\nk5,APPROVED ,8\n")
+            approved, rows, counts = ia.read_review(p)
+            self.assertEqual(approved, {"k1", "k5"})
+            self.assertEqual(rows, {"3", "4", "8"})
+            self.assertEqual(counts, {"approved": 2, "rejected": 2, "undecided": 1})
 
     def test_locked_tree_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
@@ -101,7 +141,7 @@ class Refusals(unittest.TestCase):
                 fh.write("locked by someone")
             plan = os.path.join(d, "plan.csv")
             write_plan(plan, [])
-            for extra in ([], ["--apply", "--backup-dir", os.path.join(d, "bk")]):
+            for extra in ([], ["--apply", "--scope", "existing", "--backup-dir", os.path.join(d, "bk")]):
                 code, out = self.run_cli(["--tree-path", tree, "--plan", plan] + extra)
                 self.assertEqual(code, 75)
                 self.assertIn("open in Gramps", out)
