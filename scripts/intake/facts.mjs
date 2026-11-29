@@ -3,6 +3,7 @@
 import { parseTsv } from "./csv.mjs";
 import { splitFullName, yearOf, norm } from "./names.mjs";
 import { IntakeError } from "./errors.mjs";
+import { parseDate, pickYear, isWeak, hasYearEvidence } from "./dates.mjs";
 
 export const FACT_COLUMNS = ["source_kind", "source_ref", "person_as_written", "relation_hint", "event", "date_text", "date_precision", "place", "confidence", "note"];
 export const FACT_STATUSES = ["adds-death-date", "same", "conflict", "new-person", "ambiguous", "no-match", "other-event", "conflict-source"];
@@ -20,32 +21,51 @@ export function parseFacts(text) {
   });
 }
 
+const BOUND = (d, py) => (d.precision === "before" ? py <= d.year : py >= d.year);
+
+/** The status of a fact against the chosen tree person `p`, from the parsed date. A death is never written: this is review only. */
+function statusFor(p, ev, date, hasYear) {
+  const py = ev === "death" ? p.deathYear : ev === "birth" ? p.birthYear : null;
+  const usable = (ev === "death" || ev === "birth") && hasYear && !(date.derived && ev === "death");
+  if (!usable) return { status: "other-event", treeValue: "" };
+  const y = pickYear(date, py);
+  if (date.precision === "before" || date.precision === "after") return py == null ? { status: "other-event", treeValue: "" } : { status: BOUND({ ...date, year: y }, py) ? "same" : "conflict", treeValue: String(py) };
+  if (py == null) return { status: ev === "death" ? "adds-death-date" : "other-event", treeValue: "" };
+  const weak = isWeak(date), tol = date.derived ? 2 : 1;
+  if (y === py) return { status: "same", treeValue: String(py) };
+  return { status: weak ? (Math.abs(y - py) <= tol ? "same" : "other-event") : "conflict", treeValue: String(py) };
+}
+
 /** Classifies one fact row through the name layer. `resolve` is the resolver's function, `ctx` the source group's relation context ({rel, key}) or null.
- *  Returns { status, candidates:[person], treeValue, why, cls }. A person matched by id never becomes new-person; a bare year, a placeholder or a lone token is no-match. */
-export function classifyFact(tree, f, resolve, ctx = null, legacy = true) {
+ *  opts: { noDate: skip the date evidence, override: { id } | { none: true } sets the person (a resolution from io) }.
+ *  Returns { status, candidates:[person], cands, treeValue, why, cls, date, ev }. A person matched by id never becomes new-person; a bare year, a placeholder or a lone token is no-match. */
+export function classifyFact(tree, f, resolve, ctx = null, legacy = true, opts = {}) {
   const ev = norm(f.event);
   const isBirth = /\b(birth|born|baptism|christening)\b/.test(ev) && !/death/.test(ev);
   const isDeath = /death|died|burial|buried/.test(ev);
-  const year = yearOf(f.date_text);
+  const event = isBirth ? "birth" : isDeath ? "death" : "other";
+  const date = parseDate(f.date_text, { person: f.person_as_written, noteYear: yearOf(f.note), event });
+  const hasYear = date.year != null || !!date.alts;
+  const anyYear = date.year ?? date.alts?.[1] ?? date.aliveYear ?? date.censusYear ?? yearOf(f.date_text);
   const w = splitFullName(f.person_as_written);
+  const dateEv = opts.noDate ? null : { event, date };
+  const common = { date, ev: event, hasYearEvidence: hasYearEvidence(date) };
+  if (opts.override) {
+    const o = opts.override;
+    if (o.none || !tree.people.get(o.id)) return { ...common, why: "resolution", cls: "resolved", key: "resolution", status: "new-person", candidates: [], cands: [], treeValue: "" };
+    const p = tree.people.get(o.id);
+    return { ...common, why: "resolution", cls: "resolved", key: "resolution", ...statusFor(p, event, date, hasYear), candidates: [p], cands: [{ p, why: ["resolution"] }] };
+  }
   const r = resolve(f.person_as_written, {
-    birthYear: isBirth ? year : null, deathYear: isDeath ? year : null, ctx: ctx && ctx.rel.length ? ctx : null,
-    legacy: legacy && w.given.length ? { given: w.given.join(" "), surnames: [w.surname, ...w.alt].filter(Boolean), birthYear: isBirth ? year : null } : null,
+    ctx: ctx && ctx.rel.length ? ctx : null, dateEv, quiet: !!opts.noDate,
+    legacy: legacy && w.given.length ? { given: w.given.join(" "), surnames: [w.surname, ...w.alt].filter(Boolean), birthYear: isBirth && hasYear && !date.derived ? date.year ?? date.alts?.[1] : null } : null,
   });
-  const base = { why: r.why, cls: r.cls, key: r.key };
+  const base = { ...common, why: r.why, cls: r.cls, key: r.key, cands: r.candidates };
   if (r.nonName) return { ...base, status: "no-match", candidates: [], treeValue: "" };
-  if (r.cls === "none") return { ...base, status: year != null && r.kind === "ok" ? "new-person" : "no-match", candidates: [], treeValue: "" };
+  if (r.cls === "none") return { ...base, status: anyYear != null && r.kind === "ok" ? "new-person" : "no-match", candidates: [], treeValue: "" };
   if (r.cls === "ambiguous") return { ...base, status: "ambiguous", candidates: r.candidates.map((c) => c.p), treeValue: "" };
   const p = r.candidates[0].p;
-  if (isDeath && year != null) {
-    if (p.deathYear == null) return { ...base, status: "adds-death-date", candidates: [p], treeValue: "" };
-    return { ...base, status: p.deathYear === year ? "same" : "conflict", candidates: [p], treeValue: String(p.deathYear) };
-  }
-  if (isBirth && year != null) {
-    if (p.birthYear == null) return { ...base, status: "other-event", candidates: [p], treeValue: "" };
-    return { ...base, status: p.birthYear === year ? "same" : "conflict", candidates: [p], treeValue: String(p.birthYear) };
-  }
-  return { ...base, status: "other-event", candidates: [p], treeValue: "" };
+  return { ...base, ...statusFor(p, event, date, hasYear), candidates: [p] };
 }
 
 /** True when a date text names a day (not only a year). */
