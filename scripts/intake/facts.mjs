@@ -56,7 +56,7 @@ export function classifyFact(tree, f, resolve, ctx = null, legacy = true, opts =
   const hasYear = date.year != null || !!date.alts;
   const anyYear = date.year ?? date.alts?.[1] ?? date.aliveYear ?? date.censusYear ?? yearOf(f.date_text);
   const w = splitFullName(f.person_as_written);
-  const dateEv = opts.noDate ? null : { event, date };
+  const dateEv = opts.noDate ? null : { event, date, burial };
   const common = { date, ev: event, burial, hasYearEvidence: hasYearEvidence(date) };
   if (opts.override) {
     const o = opts.override;

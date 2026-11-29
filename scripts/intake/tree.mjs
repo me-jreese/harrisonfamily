@@ -33,6 +33,7 @@ export function buildTree(indexJson, graphJson) {
       living: r.isLiving !== undefined ? r.isLiving !== false : g ? g.living !== false : true,
       birthYear: num(r.birthYear) ?? num(g?.birthYear), deathYear: num(r.deathYear) ?? num(g?.deathYear), sex: g?.sex || "u", birthDate: md(r.birthDate ?? g?.birthDate), deathDate: md(r.deathDate ?? g?.deathDate),
       parents: [], partners: [], children: [],
+      generation: Number.isInteger(g?.generation) ? g.generation : null, component: g?.component != null && g.component !== "" ? String(g.component) : null,
     };
     people.set(id, p);
     byHandle.set(id, p);
@@ -46,9 +47,44 @@ export function buildTree(indexJson, graphJson) {
     for (const a of partners) for (const b of partners) if (a !== b) link(a.partners, b);
     for (const k of kids) { for (const a of partners) { link(k.parents, a); link(a.children, k); } }
   }
+  assignGenerations(people);
   const bySurname = new Map();
   for (const p of people.values()) for (const k of p.sKeys) { if (!bySurname.has(k)) bySurname.set(k, []); bySurname.get(k).push(p); }
   return { people, bySurname, size: people.size };
+}
+
+/** Fills a missing `generation` (the graph's is kept when it has one) from the unions: the depth below the root ancestors of each connected group, partners on one level and a
+ *  married-in partner pulled to the spouse's level. A missing `component` becomes the connected group's own label (`c<n>`). Generations compare only inside one component. */
+function assignGenerations(people) {
+  const all = [...people.values()], group = new Map(), depth = new Map();
+  let n = 0;
+  for (const p of all) {
+    if (group.has(p)) continue;
+    const label = `c${++n}`, stack = [p];
+    group.set(p, label);
+    while (stack.length) {
+      const x = stack.pop();
+      for (const q of [...x.parents, ...x.partners, ...x.children]) if (!group.has(q)) { group.set(q, label); stack.push(q); }
+    }
+  }
+  for (const p of all) depth.set(p, 0);
+  // every constraint only raises a level: a child is one below its parents, partners share a level, and a parent is one above its child (so a married-in family lines up with the spouse)
+  let settled = false;
+  for (let pass = 0; !settled && pass < 400; pass++) {
+    settled = true;
+    for (const p of all) {
+      let g = depth.get(p);
+      for (const x of p.parents) g = Math.max(g, depth.get(x) + 1);
+      for (const x of p.partners) g = Math.max(g, depth.get(x));
+      for (const x of p.children) g = Math.max(g, depth.get(x) - 1);
+      if (g !== depth.get(p)) { depth.set(p, g); settled = false; }
+    }
+  }
+  for (const p of all) {
+    // a tree whose unions contradict each other (a cycle) never settles: its computed generations are left empty rather than guessed
+    if (p.generation == null) p.generation = settled ? depth.get(p) : null;
+    if (p.component == null) p.component = group.get(p);
+  }
 }
 
 /** The allowlist as Map<email lower-case, grampsId>. Values may be a string or an object with sub / grampsId. */

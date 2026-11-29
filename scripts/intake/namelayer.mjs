@@ -2,6 +2,7 @@
 // Outputs are structures, labels and numbers; nothing here logs. Features are LABELS only (`why`), never values.
 import { tokenEq, norm } from "./names.mjs";
 import { dateEvidence, yearGap } from "./dates.mjs";
+import { lifeCheck, ageCheck, genCheck, nameKey, rivalReason } from "./plausible.mjs";
 
 const HONORIFICS = new Set(["rev", "reverend", "dr", "mr", "mrs", "ms", "miss", "sir", "hon", "capt", "col", "sgt", "lt", "pvt", "fr", "prof", "mx"]);
 const SUFFIXES = new Set(["jr", "sr", "ii", "iii", "iv"]);
@@ -172,7 +173,9 @@ export function givenKind(alt, nicks, p, level, oldRules = false) {
 const yearRel = (a, b) => (a == null || b == null ? null : a === b ? "equal" : Math.abs(a - b) <= 1 ? "near" : "conflict");
 export const YEAR_GAP_MAX = 15;
 export const WEIGHT = { "surname:exact": 3, "surname:alias": 3, "surname:inherited": 2.5, "surname:phonetic": 2, "given:exact": 3, "given:nickname": 2, "given:initial": 1.5, "given:fuzzy": 1.5, "birth:equal": 3, "birth:near": 1, "birth:conflict": -3, "death:equal": 2, "relation:spouse": 3, "relation:child": 3, "relation:parent": 3, "relation:sibling": 3, sex: 0.5,
-  "date:year-equal": 3, "date:day-equal": 0.5, "date:near": 1, "date:derived": 1, "date:range": 0.5, "date:alive": 1, "date:conflict": -3, "date:weak-conflict": -1, "date:none": 0 };
+  "date:year-equal": 3, "date:day-equal": 0.5, "date:near": 1, "date:derived": 1, "date:range": 0.5, "date:alive": 1, "date:conflict": -3, "date:weak-conflict": -1, "date:none": 0,
+  // same-name disambiguation (HFY-TSK-458): lifespan, generation and the reason a same-name rival lost
+  "life:plausible": 0, "gen:match": 1, "sameName:resolved-by-years": 0, "sameName:resolved-by-relation": 0, "sameName:resolved-by-generation": 0 };
 export const FEATURES = Object.keys(WEIGHT);
 
 export function relationOf(p, q, kind) {
@@ -199,9 +202,13 @@ export function scoreCandidate(p, parse, opts) {
   for (const t of parse.alias) { const k = surnameKind(t, p, level); if (k) up(k === "exact" ? "alias" : "phonetic"); }
   for (const t of opts.hintSurnames || []) { const k = surnameKind(t, p, level); if (k) up(k === "exact" ? "inherited" : "phonetic"); }
   let rel = null;
+  // the relatives the row itself states ("child of X", a relation phrase): their ages and generations judge the candidate; a bare source-group seed (kind any) states no relation
+  const claims = [];
   if (level >= 4) {
     for (const r of opts.rel || []) { rel = relationOf(p, r.person, r.kind); if (rel) break; }
     if (!rel && parse.relation?.kind && opts.relOf) rel = relationOf(p, opts.relOf, parse.relation.kind === "spouse" ? "spouse" : parse.relation.kind);
+    for (const r of opts.rel || []) if (r.kind && r.kind !== "any") claims.push(r);
+    if (parse.relation?.kind && opts.relOf) claims.push({ person: opts.relOf, kind: parse.relation.kind });
   }
   // surname evidence is required unless the string has no surname at all (a given-name-only string leans on the relation); given + relation alone never matches
   const hasSurn = parse.surn.length > 0 || parse.flex.length > 0 || parse.alias.length > 0;
@@ -215,7 +222,7 @@ export function scoreCandidate(p, parse, opts) {
   // a recorded year more than 15 years from the row's explicit (firm) year drops the candidate
   if (!old) {
     const gap = Math.max(by != null && p.birthYear != null ? Math.abs(by - p.birthYear) : 0, opts.deathYear != null && p.deathYear != null ? Math.abs(opts.deathYear - p.deathYear) : 0, opts.dateEv ? yearGap(p, opts.dateEv) : 0);
-    if (gap > YEAR_GAP_MAX) return { dropped: "year-gap" };
+    if (gap > YEAR_GAP_MAX) return { dropped: "year-gap", p };
   }
   const strong = (sk === "exact" || sk === "alias" || sk === "inherited") && (gk === "exact" || gk === "nickname");
   // given completeness: two or more written given tokens against two or more tree tokens must agree
@@ -233,7 +240,6 @@ export function scoreCandidate(p, parse, opts) {
   why.push(...dl);
   if (sexOk) why.push("sex");
   const extraHits = gAll.slice(1).filter((t) => p.gTokens.some((u) => tokenEq(t, u))).length;
-  const score = why.reduce((a, w) => a + (WEIGHT[w] ?? 0), 0) + Math.min(extraHits, 2);
   let cls;
   const yearOk = br === "equal" || dr === "equal" || dateEq;
   if (br === "conflict") cls = strong || rel ? "weak" : null;
@@ -242,18 +248,45 @@ export function scoreCandidate(p, parse, opts) {
   else if (gk && (sk || rel) && (yearOk || br === "near" || dateNear || rel)) cls = "probable";
   else cls = null;
   if (!cls) return null;
+  // same-name rules (HFY-TSK-458): lifespan, age gaps and generation. A candidate they rule out is returned as { ruled } so a same-name rival can be told apart; the earlier rules skip them.
+  if (!old) {
+    const life = level >= 3 && opts.dateEv ? lifeCheck(p, opts.dateEv) : null;
+    const age = level >= 4 ? ageCheck(p, claims) : null;
+    const gen = level >= 4 ? genCheck(p, claims, (opts.rel || []).filter((r) => r.kind === "any")) : null;
+    const lbl = [];
+    if (life === "impossible") lbl.push("life:impossible"); else if (life) lbl.push("life:plausible");
+    if (age) lbl.push("age:implausible");
+    if (gen === "match" || gen === "conflict") lbl.push(`gen:${gen}`);
+    const out = why.concat(lbl);
+    const score = out.reduce((a, w) => a + (WEIGHT[w] ?? 0), 0) + Math.min(extraHits, 2);
+    if (life === "impossible") return { ruled: "life", p, why: out, score };
+    if (age) return { ruled: "age", p, why: out, score };
+    if (gen === "conflict") return { ruled: "gen", p, why: out, score };
+    return { p, score, why: out, cls };
+  }
+  const score = why.reduce((a, w) => a + (WEIGHT[w] ?? 0), 0) + Math.min(extraHits, 2);
   return { p, score, why, cls };
 }
 
 /** Best candidates over the whole tree or a pool. Returns { cls: exact|probable|ambiguous|none, candidates:[{p,score,why,cls}] } (candidates sorted, only the contenders). */
 export function resolveParse(tree, parse, opts, pool) {
-  const out = [];
+  const out = [], ruledOut = [], gapped = [];
   let dropped = 0;
-  for (const p of pool || tree.people.values()) { const c = scoreCandidate(p, parse, opts); if (c?.dropped) dropped++; else if (c) out.push(c); }
-  if (!out.length) return { cls: "none", candidates: [], dropped };
+  for (const p of pool || tree.people.values()) { const c = scoreCandidate(p, parse, opts); if (c?.dropped) { dropped++; gapped.push(c); } else if (c?.ruled) ruledOut.push(c); else if (c) out.push(c); }
+  // counts of candidates the same-name rules ruled out (life:impossible, gen:conflict, age:implausible), for the telemetry
+  const ruled = { life: 0, gen: 0, age: 0 };
+  for (const c of ruledOut) ruled[c.ruled]++;
+  if (!out.length) return { cls: "none", candidates: [], dropped, ruled, sameNameTie: false, sameNameBy: null };
   out.sort((a, b) => b.score - a.score || (a.p.id < b.p.id ? -1 : 1));
   const top = out[0];
   const contenders = out.filter((c) => top.score - c.score < 1);
-  if (contenders.length > 1 || top.cls === "weak") return { cls: "ambiguous", candidates: contenders, dropped };
-  return { cls: top.cls, candidates: [top], dropped };
+  // two or more same-name contenders with equal evidence: the row stays ambiguous, never picked
+  if (contenders.length > 1 || top.cls === "weak") return { cls: "ambiguous", candidates: contenders, dropped, ruled, sameNameTie: contenders.filter((c) => nameKey(c.p) === nameKey(top.p)).length > 1, sameNameBy: null };
+  // a single survivor with same-name rivals (outscored or ruled out): say by what it was told apart
+  let by = null, chosen = top;
+  if (opts.oldRules !== true) {
+    const key = nameKey(top.p), rivals = [...out.slice(1), ...ruledOut, ...gapped.map((c) => ({ ...c, score: -1e9 }))].filter((c) => nameKey(c.p) === key).sort((a, b) => b.score - a.score);
+    if (rivals.length) { by = rivalReason(top, rivals[0], WEIGHT); chosen = { ...top, why: [...top.why, `sameName:resolved-by-${by}`] }; }
+  }
+  return { cls: top.cls, candidates: [chosen], dropped, ruled, sameNameTie: false, sameNameBy: by };
 }
