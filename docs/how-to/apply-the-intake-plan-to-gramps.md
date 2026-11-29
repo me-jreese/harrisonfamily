@@ -66,6 +66,29 @@ Every command runs through the shim, from the repository root.
 7. **Open Gramps and run Website sync > Check, then Apply** ([Sync Gramps with the website](sync-gramps-with-the-website.md), [Install the add-on](install-the-gramps-sync-addon.md)). Read the Check first. The add-on may hold some items by its own rules: a person merge, a new record whose ID is in the website's block, a note that its text scan flags. A held item stays in Gramps until you fix it; that is the rule at work, not a fault of the script.
 8. **Check the result** on the website with a signed-in view, as you would after any push.
 
+## When the add-on holds text for a phone number
+
+The add-on holds an outgoing free-text field when its phone scan finds a number: the status lists it as rule `scan.phone`, with the field's path (a Citation's `page`, a Source's `abbrev`, or an attribute's `value`). The scan reads digit groups joined by spaces or dashes whose total is seven or more as a phone number. Plan text such as a folder name with a date and a photo number (`<folder> 08132011 203jpg`) or file names with digit groups trips it, and so can a key hash that opens with seven digits.
+
+The script no longer writes such text. Every free-text value it writes (a Citation page, a Source title and abbreviation, a Note, an alternate name) goes through the add-on's own scanner (`hfygramps/scanner.py`, so the verdict is the add-on's) and is rewritten until the scan passes:
+
+1. A 6-to-8-digit group that is one valid date (`YYYYMMDD`, `MMDDYYYY` or `DDMMYYYY`) becomes `D Mon YYYY`. A group that reads as two different dates (`05062011`) is not guessed.
+2. If the scan still holds the text, the digit groups are separated by a word (`no.`, then `file`).
+3. As a last resort a held run becomes its digit count and four letters of a hash.
+
+An `hfy-intake-key` that the scan would hold is stored behind a leading `k` (a hash is lowercase hex and never holds a `k`). The key itself, which decides whether a row was already applied, is always computed from the plan's own fields, and a rerun reads the stored value back, so rows stay recognised. The run prints `free-text values rewritten for the phone scan`.
+
+**Repair what an earlier run left held.** `--repair-holds` finds every object that carries the `hfy-intake` tag (Citations, Sources, Events, Notes, and the names and attributes of Persons) whose text the scan would hold, and rewrites it with the same helper. It needs no plan. It is a dry run unless you add `--apply`, which needs `--backup-dir` exactly as the other modes do and refuses a tree that is open in Gramps (exit `75`). It prints counts only: `tagged objects examined`, `objects repaired`, `fields rewritten` and `still held after repair` (which must be `0`; the run exits `1` otherwise). A second run changes nothing.
+
+```bash
+GRAMPSHOME=<your Gramps home> gramps/tests/gramps/gramps-shim.sh --script gramps/scripts/intake_apply.py \
+  --tree "<tree name>" --repair-holds                                   # dry run: counts only
+GRAMPSHOME=<your Gramps home> gramps/tests/gramps/gramps-shim.sh --script gramps/scripts/intake_apply.py \
+  --tree "<tree name>" --repair-holds --apply --backup-dir <backup folder>
+```
+
+Then run Website sync > Check again; the held objects are changed, so the add-on pushes them.
+
 ## The review file
 
 `--propose-new` writes one row per proposed new person (and one per new family that links only people already in the tree), with these columns, in Gramps terms. The file holds names, so it is private: keep it out of the repository and out of any chat.
@@ -135,7 +158,7 @@ The bucket expires objects after 30 days (`infrastructure/hfy-intake.yaml`). The
 
 ## Run it again safely
 
-The script marks everything it creates, or edits by correction, with the attribute `hfy-intake-key`, a hash of the planned fields (never the row number, so a regenerated plan keeps it). A second run finds the marks, creates nothing twice and reports `rows already applied`. Persons created by a relative or new-person row, and the Sources, Citations and Events, carry the mark; an alias is recognised by its name.
+The script marks everything it creates, or edits by correction, with the attribute `hfy-intake-key`, a hash of the planned fields (never the row number, so a regenerated plan keeps it). A second run finds the marks, creates nothing twice and reports `rows already applied`. Persons created by a relative or new-person row, and the Sources, Citations and Events, carry the mark; an alias is recognised by its name. A mark the phone scan would hold is stored behind a `k` and read back, so the rerun still finds it ([When the add-on holds text for a phone number](#when-the-add-on-holds-text-for-a-phone-number)).
 
 ## Undo
 
@@ -149,7 +172,7 @@ The script prints counts and fixed labels only. It never prints a name, date, pl
 
 - The apply step needs the plan columns `related_id` and `form_value` that `scripts/intake/plan.mjs` writes (HFY-TSK-457): a plan written before that has no merge target and no parent year. Run the `plan` action again.
 - `new-person-gramps` rows need the person's name, event type and date in the plan row. A row without a name is skipped as unclassifiable, and the run counts those under their own line, so a plan whose writer leaves the columns empty shows it at once.
-- Sources are named from the shape of the key (headstone, death index, form, or family notes); the key itself goes into the Source's abbreviation.
+- Sources are named from the shape of the key (headstone, death index, form, or family notes); the file part of the key goes into the Source's abbreviation, rewritten when the add-on's phone scan would hold it.
 - The script has no place column to read, so it creates no places.
 
-Tests: `python3 -m unittest discover gramps/tests/unit` runs `test_intake_apply_logic.py` (plain Python) everywhere, and `test_intake_apply_gramps.py` and `test_intake_apply_rulings.py` (the rulings above, on invented people) through the bundled Gramps when `/Applications/Gramps.app` is present (it skips otherwise).
+Tests: `python3 -m unittest discover gramps/tests/unit` runs `test_intake_apply_logic.py` (plain Python) everywhere, and `test_intake_apply_gramps.py`, `test_intake_apply_split.py`, `test_intake_apply_phone.py` (the phone scan and `--repair-holds`) and `test_intake_apply_rulings.py` (the rulings above, on invented people) through the bundled Gramps when `/Applications/Gramps.app` is present (it skips otherwise).
