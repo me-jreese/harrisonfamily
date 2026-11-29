@@ -8,7 +8,7 @@
   const ASSET_V = {
     "islands": {
       "about-cta": {
-        "js": "27763653",
+        "js": "4aeb21ec",
         "css": "ed5ea877"
       },
       "access-requests": {
@@ -32,11 +32,11 @@
         "css": "b2ecf4e0"
       },
       "editor": {
-        "js": "ef0430e5",
+        "js": "5d3e3941",
         "css": "4cd750ae"
       },
       "family": {
-        "js": "9cc4795b",
+        "js": "99ed5306",
         "css": "e52fd206"
       },
       "family-entry": {
@@ -64,11 +64,11 @@
         "css": "e44c3a91"
       },
       "life-dates": {
-        "js": "445a3ade",
-        "css": "159c53fd"
+        "js": "2f871f35",
+        "css": "db0a7c87"
       },
       "life-dates-queue": {
-        "js": "517bfbd3",
+        "js": "9e2c154d",
         "css": "ea3388ce"
       },
       "links-editor": {
@@ -76,7 +76,7 @@
         "css": "a475a3dd"
       },
       "media-browser": {
-        "js": "0a131ce9",
+        "js": "dbc726cb",
         "css": "fbd55387"
       },
       "media-carousel": {
@@ -92,7 +92,7 @@
         "css": "3d97e51e"
       },
       "notifications": {
-        "js": "88d3ce45",
+        "js": "001a43d6",
         "css": "be703fb4"
       },
       "onthisday": {
@@ -100,11 +100,11 @@
         "css": "65c4c96f"
       },
       "person": {
-        "js": "8a2501d8",
+        "js": "4ce51111",
         "css": "bd2a5788"
       },
       "person-add-photo": {
-        "js": "55be2240",
+        "js": "146bdb05",
         "css": "5ff12110"
       },
       "person-links": {
@@ -112,11 +112,11 @@
         "css": "fcacbc39"
       },
       "person-portrait": {
-        "js": "8593fb20",
+        "js": "bd2e44a7",
         "css": "c1478e55"
       },
       "photo-tag-edit": {
-        "js": "4227be84",
+        "js": "4703d76d",
         "css": "c936efa8"
       },
       "photo-tags": {
@@ -124,7 +124,7 @@
         "css": "b4b1459b"
       },
       "posts": {
-        "js": "d68a656a",
+        "js": "5dfe67ee",
         "css": "105346a6"
       },
       "record-moderation": {
@@ -132,11 +132,11 @@
         "css": "5b548e69"
       },
       "review": {
-        "js": "ffd3b4e2",
+        "js": "d001a9e8",
         "css": "9545b73d"
       },
       "search": {
-        "js": "cbd063f9",
+        "js": "1f4f25fc",
         "css": "9e007813"
       },
       "settings": {
@@ -144,7 +144,7 @@
         "css": "be4f0b90"
       },
       "shell": {
-        "js": "53cf4f1c",
+        "js": "70c436ab",
         "css": "6aa10a05"
       },
       "timeline": {
@@ -152,13 +152,13 @@
         "css": "c249f04c"
       },
       "tree": {
-        "js": "f6581e95",
+        "js": "3af2d6f4",
         "css": "894963fd"
       }
     },
     "theme": "122efaf5",
     "manifest": "c0f9b5fc",
-    "sw": "2701cf06"
+    "sw": "9554ecb9"
   };
   /* hfy-asset-versions:end */
   // path + "?v=" + version; the bare path when the version is unknown (an unstamped checkout), exactly the pre-versioning URL.
@@ -1054,7 +1054,6 @@
     if (flags.lifeStateV1 !== true || !/^\/me\/bulk-edit\/(deceased\/|living\/)?(index\.html)?$/.test(window.location.pathname)) return;
     loadIsland("bulk-edit", { onError() { /* the pages keep their "not available yet" note */ } });
   });
-
   // HFY-TSK-279: the admin-sync island fills the static /admin/sync/ page (sync status and conflict decisions for hfy-admin and gramps-owner). With syncStatusV1
   // off the bundle is not requested and the page keeps its "not available yet" line (HFY-R8); the island shows anyone else the standard not-allowed line.
   resolveFlags().then((flags) => {

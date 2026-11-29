@@ -3,6 +3,7 @@
 // years (P4-R20). It orders the queue and unlocks 'died, year unknown'; it never marks anyone. Rows, in this order: people born before the cutoff with
 // no death on file (oldest birth first, a 'death' card), then people with no birth year (a separate 'birth' card). Born after the cutoff with no death
 // is not asked about (likely living). The words "event", "life event", "role", "MediaRef" and "region" never appear in anything the member reads.
+import { lifeView } from "./life-state-copy.js";
 import { COPY as LD, buildBody, errorText, readReply, sureText, validate } from "./life-dates-model.js";
 
 export { errorText, readReply, sureText };
@@ -34,7 +35,15 @@ export const COPY = Object.freeze({
   pendingNote: "pending review"
 });
 
-export const ask = (row) => (row.kind === "birth" ? `what year was ${row.name} born?` : `what year did ${row.name} die?`);
+/** HFY-TSK-445: how a card talks about a person with no death on file. "plain" is today's wording (lifeStateV1 off, or a birth card); "neutral" names no death
+ *  (the person has no confirmed death); "deceased" is the person an admin marked confirmed deceased, who may be asked the year. */
+export function cardMode(ls, row) {
+  if (row.kind !== "death") return "plain";
+  const v = lifeView(ls, { id: row.id, living: true, birthYear: row.bornYear });
+  if (!v) return "plain";
+  return v.state === "deceased" ? "deceased" : "neutral";
+}
+export const ask = (row, mode = "plain") => (row.kind === "birth" ? `what year was ${row.name} born?` : mode === "neutral" ? `add what you know about ${row.name}` : `what year did ${row.name} die?`);
 export const knownLine = (row) => (row.kind === "death" ? `born ${row.bornYear}` : "birth year not recorded");
 export const progressText = (n, total) => `${n} of ${total} people in this branch`;
 export const addedText = (n) => `you've added ${n}`;
