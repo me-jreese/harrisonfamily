@@ -1,0 +1,1 @@
+import{b as a,c as l,f as n}from"./chunk-CDABYIEM.js";async function s(t,o=n){let e=null;try{e=await o()}catch{e=null}if(!e||e.enabled!==!0)return t;for(let i of t.people()){let r={id:i.id,living:i.living===!0,birthYear:i.birthYear,deathYear:i.deathYear};l(e,r)?i.lifeDeceased=!0:a(e,r)&&(i.lifeLiving=!0)}return t}export{s as a};

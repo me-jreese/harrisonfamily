@@ -10,7 +10,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api } from "../lib/api.js";
 import { CHANGED_EVENT, commitMark, flagOn, loadLifeState } from "../lib/life-state-client.js";
-import { HELP_FILL_IN_HREF, lifeView } from "../lib/life-state-copy.js";
+import { lifeView } from "../lib/life-state-copy.js";
 import { getMe } from "../lib/me.js";
 import { newIdempotencyKey } from "../lib/editor-save.js";
 import { editHref } from "../lib/editor-model.js";
@@ -24,10 +24,10 @@ function savePending(id, value) {
   try { sessionStorage.setItem(pendingKey(id), JSON.stringify(value)); } catch { /* the line still shows it for this view */ }
 }
 
-export function LifeDatesLine({ shown, pending, unknown = false, deceasedUnknown = false, neutral = false, hide = false, children }) {
+export function LifeDatesLine({ shown, pending, deceasedUnknown = false, hide = false, children }) {
   return (
     <div className="hfy-ld__lines">
-      {!hide && <p className="hfy-ld__line" data-ld="line">{lineText(shown, { unknown, deceasedUnknown, neutral })}</p>}
+      {!hide && <p className="hfy-ld__line" data-ld="line">{lineText(shown, { deceasedUnknown })}</p>}
       {pending && <span className="hfy-ld__pend" data-ld="pending">{COPY.pending}</span>}
       {children}
     </div>
@@ -210,18 +210,15 @@ export function LifeDates({ personId, person }) {
     document.addEventListener(CHANGED_EVENT, on);
     return () => document.removeEventListener(CHANGED_EVENT, on);
   }, []);
-  const [helpOn, setHelpOn] = useState(false); // lifeDatesV1: the "help fill in" link (the island itself only runs with it on, the flag read keeps the rule explicit)
-  useEffect(() => { let live = true; flagOn("lifeDatesV1").then((v) => { if (live) setHelpOn(v); }); return () => { live = false; }; }, []);
   const lp = person && person.lifespan;
   const view = lifeView(ls, { id: personId, living: person && person.isLiving === true, birthYear: lp && lp.birth && lp.birth.year, deathYear: null });
   const ready = life.status === "ready";
   const current = ready ? rowsFrom(life.classes) : readLife(person);
   const shown = withPending(current, pending);
-  // HFY-TSK-445: with lifeStateV1 on, a person with no death shown never reads a death word. Until the state is read, that line is not drawn at all.
+  // HFY-TSK-447 (explicit facts only): a person with no death shown never reads a death word, "living" or a status line; only the confirmed-deceased mark adds
+  // "died, year unknown". Until the marks are read, that line is not drawn at all.
   const noDeath = !shown.death;
-  const unknown = Boolean(view) && view.state === "unknown";
   const deceasedUnknown = Boolean(view) && view.state === "deceased" && view.yearUnknown === true && noDeath;
-  const neutral = Boolean(view) && view.state === "living" && noDeath;
   const hide = ls === null && person && person.isLiving === true && noDeath;
   const admin = Boolean(me && me.admin === true);
   const showMarks = admin && ready && ls && ls.enabled === true && person && person.isLiving === true && !current.death;
@@ -239,8 +236,7 @@ export function LifeDates({ personId, person }) {
   }
   return (
     <section className="hfy-ld" aria-label={COPY.label} data-ld="block">
-      <LifeDatesLine shown={shown} pending={Boolean(pending)} unknown={unknown && !(shown.death && shown.death.year)} deceasedUnknown={deceasedUnknown} neutral={neutral} hide={hide}>
-        {neutral && helpOn && member && <a className="hfy-ld__link" href={HELP_FILL_IN_HREF} data-ld="help">{COPY.helpFillIn}</a>}
+      <LifeDatesLine shown={shown} pending={Boolean(pending)} deceasedUnknown={deceasedUnknown} hide={hide}>
         {ready && !open && <button ref={btn} type="button" className="hfy-ld__btn" onClick={() => { setNotes([]); setOpen(true); }} data-ld="open">{empty && !pending ? COPY.add : COPY.edit}</button>}
       </LifeDatesLine>
       {ready && open && <LifeDatesEditor personId={personId} handle={life.handle} current={current} onClose={close} onSaved={saved} marks={showMarks ? <LifeMarks personId={personId} ls={ls} /> : null} />}

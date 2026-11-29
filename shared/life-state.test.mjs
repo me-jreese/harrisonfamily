@@ -131,3 +131,29 @@ test("without marks the old rule stands, with its reason", () => {
   assert.deepEqual(detail({}), { state: "unknown", yearUnknown: false, reason: "no-birth-year" });
   assert.deepEqual(lifeStateDetail(), { state: "unknown", yearUnknown: false, reason: "no-birth-year" });
 });
+
+// HFY-TSK-447 (ruling P5-R11): what a page may SAY. "living" only for a confirmed-living mark; a death only for a recorded death or the confirmed-deceased mark.
+import { displayState } from "./life-state.mjs";
+test("displayState: no mark and no death is 'none', whatever the age or the evidence (a missing death date never implies living)", () => {
+  assert.equal(displayState({}), "none");
+  assert.equal(displayState({ birthYear: 2000, evidenceAt: "2026-11-01", now: new Date("2026-11-28") }), "none");
+  assert.equal(displayState({ birthYear: 1900 }), "none");
+  assert.equal(displayState(null), "none");
+});
+test("displayState: a living mark reads living, a deceased mark or a recorded death reads deceased, with the lifeStateDetail precedence", () => {
+  assert.equal(displayState({ markedLiving: true }), "living");
+  assert.equal(displayState({ markedLiving: "2019-01-01" }), "living");
+  assert.equal(displayState({ markedDeceased: true }), "deceased");
+  assert.equal(displayState({ markedLiving: true, markedDeceased: true }), "deceased");
+  assert.equal(displayState({ markedLiving: true, deathYear: 1970 }), "deceased");
+  assert.equal(displayState({ hasDeath: true }), "deceased");
+  assert.equal(displayState({ markedLiving: false, markedDeceased: "nope" }), "none");
+});
+test("displayState agrees with lifeStateDetail wherever a mark or a death decides", () => {
+  for (const markedLiving of [undefined, true, "2020-01-01"]) for (const markedDeceased of [undefined, true]) for (const deathYear of [undefined, 1970]) {
+    const d = lifeStateDetail({ deathYear, markedLiving, markedDeceased });
+    const shown = displayState({ deathYear, markedLiving, markedDeceased });
+    if (d.reason === "marked-living") assert.equal(shown, "living");
+    else if (d.reason === "death-recorded" || d.reason === "marked-deceased") assert.equal(shown, "deceased");
+  }
+});

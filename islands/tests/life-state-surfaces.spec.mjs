@@ -1,6 +1,6 @@
-// HFY-TSK-427 (flag lifeStateV1, display only): every surface that said "living" or an age says "status unknown" for a person whose state is unknown,
-// at 390 and 1280. Three synthetic people: OLD (no death, born 1920, no evidence), NOBIRTH (no death, no birth year) and ACTIVE (born 1920, a member
-// who contributed 30 days ago, so still living). /auth, /api, the flags file, the person JSON, the search corpus and graph.json are stubbed.
+// HFY-TSK-447 (flag lifeStateV1, display only; explicit facts only, P5-R11): no surface says "living", an age, an open range, a death word or a status line unless the
+// database holds it, at 390 and 1280. Three synthetic people: OLD (no death, born 1920, no mark), NOBIRTH (no death, no birth year, no mark) and ACTIVE (born 1920,
+// an admin's confirmed-living mark). /auth, /api, the flags file, the person JSON, the search corpus and graph.json are stubbed.
 // Run: PW_PORT=<port> npx playwright test tests/life-state-surfaces.spec.mjs --workers=1
 import { test, expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
@@ -9,7 +9,7 @@ import { axeViolations } from "./axe.mjs";
 const BASE = JSON.parse(readFileSync(new URL("./fixtures/person-legacy.json", import.meta.url), "utf8"));
 const OLD = "I9101", NOBIRTH = "I9102", ACTIVE = "I9103", GONE = "I9104";
 const recent = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
-const EVIDENCE = { asOf: recent, evidence: [{ person: ACTIVE, at: recent }], confirmed: [] };
+const EVIDENCE = { asOf: recent, evidence: [{ person: OLD, at: recent }], confirmed: [{ person: ACTIVE, at: "2021-03-04" }], deceased: [] }; // OLD was active lately: still no word
 const rel = (id, name, birth, isLiving = true) => ({ handle: `h${id}`, grampsId: id, displayName: name, isLiving, lifespan: { birth: birth ? { year: birth } : {}, death: {} } });
 const PERSON = {
   ...BASE, grampsId: OLD, handle: `h${OLD}`, displayName: "Old Example", isLiving: true, lifespan: { birth: { year: 1920 }, death: {} }, notes: [],
@@ -47,50 +47,52 @@ async function stub(page, { on = true, evidence = EVIDENCE, lifeStatus = 200 } =
 const noSideways = async (page) => expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 const meta = (page, name) => page.locator(".hfy-search__row", { hasText: name }).locator(".hfy-search__meta");
 
+const SILENT = /living|status unknown|birth year unknown|help fill in|died|death|deceased|remembering| to unknown/i;
+
 for (const [name, viewport] of VIEWPORTS) {
   test.describe(`${name}px`, () => {
     test.use({ viewport });
 
-    test("person page: header, family list and life dates line say status unknown; an active member stays living; axe and scroll clean", async ({ page }) => {
+    test("person page: header, family list and years line show recorded facts only; a confirmed-living mark says living; axe and scroll clean", async ({ page }) => {
       const seen = await stub(page);
       await page.goto(`/person/?id=${OLD}`, { waitUntil: "domcontentloaded" });
       const header = page.locator("#person-hero .person-lifespan");
-      await expect(header).toContainText("born 1920 · status unknown");
-      await expect(header).not.toContainText("living");
-      await expect(header.getByRole("link", { name: "help fill in" })).toHaveAttribute("href", "/me/dates/");
+      await expect(header).toHaveText("born 1920");
+      await expect(header.getByRole("link")).toHaveCount(0);
       const items = page.locator("#person-family-data .family-member");
-      await expect(items.filter({ hasText: "Nobirth Example" })).toContainText("birth year unknown");
       await expect(items.filter({ hasText: "Active Example" })).toContainText("living");
-      await expect(page.locator("#person-family-data")).not.toContainText("status unknown");
-      await expect(page.locator('#person-hero [data-ld="line"]')).toHaveText("born 1920 · status unknown");
-      expect(seen.lifeState, "one read of the evidence per page load").toBe(1);
+      await expect(items.filter({ hasText: "Nobirth Example" })).not.toContainText("living");
+      await expect(page.locator("#person-family-data")).not.toContainText(/status unknown|birth year unknown/);
+      await expect(page.locator('#person-hero [data-ld="line"]')).toHaveText("born 1920");
+      expect(await page.locator("#person-hero").innerText()).not.toMatch(SILENT);
+      expect(seen.lifeState, "one read of the marks per page load").toBe(1);
       await noSideways(page);
       expect(await axeViolations(page)).toEqual([]);
     });
 
-    test("person page: flag off is today's text and asks for nothing", async ({ page }) => {
+    test("person page: flag off reads no 'living' either and asks for nothing", async ({ page }) => {
       const seen = await stub(page, { on: false });
       await page.goto(`/person/?id=${OLD}`, { waitUntil: "domcontentloaded" });
-      await expect(page.locator("#person-hero .person-lifespan")).toHaveText("1920 · living");
-      await expect(page.locator("#person-family-data .family-member").filter({ hasText: "Active Example" })).toContainText("living");
-      await expect(page.locator('#person-hero [data-ld="line"]')).toHaveText("born 1920 · date of death unknown");
-      expect(await page.locator("body").innerText()).not.toContain("status unknown");
+      await expect(page.locator("#person-hero .person-lifespan")).toHaveText("born 1920");
+      await expect(page.locator("#person-family-data .family-member").filter({ hasText: "Active Example" })).not.toContainText("living");
+      await expect(page.locator('#person-hero [data-ld="line"]')).toHaveText("born 1920");
+      expect(await page.locator("body").innerText()).not.toMatch(/status unknown|help fill in/);
       expect(seen.lifeState).toBe(0);
     });
 
-    test("person page: a failed evidence read fails closed to status unknown", async ({ page }) => {
+    test("person page: a failed read fails closed to no marks, never 'living'", async ({ page }) => {
       await stub(page, { lifeStatus: 500 });
       await page.goto(`/person/?id=${OLD}`, { waitUntil: "domcontentloaded" });
-      await expect(page.locator("#person-hero .person-lifespan")).toContainText("status unknown");
+      await expect(page.locator("#person-hero .person-lifespan")).toHaveText("born 1920");
     });
 
-    test("search: result lines say status unknown, the living filter leaves unknown people out, axe clean", async ({ page }) => {
+    test("search: result lines show recorded years, 'living' only after a confirmed-living mark, and the living filter means that mark; axe clean", async ({ page }) => {
       const seen = await stub(page);
       await page.goto("/search/?q=Example&hfy_flags=searchV2", { waitUntil: "domcontentloaded" });
       const root = page.locator("#hfy-search-v2");
-      await expect(meta(page, "Old Example")).toHaveText("born 1920 · status unknown");
-      await expect(meta(page, "Nobirth Example")).toHaveText("birth year unknown");
-      await expect(meta(page, "Active Example")).toHaveText("b. 1920 · living");
+      await expect(meta(page, "Old Example")).toHaveText("born 1920");
+      await expect(meta(page, "Nobirth Example")).toHaveCount(0);
+      await expect(meta(page, "Active Example")).toHaveText("born 1920 \u00b7 living");
       await expect(meta(page, "Gone Example")).toHaveText("1850 – 1920");
       expect(seen.lifeState).toBe(1);
       await noSideways(page);
@@ -101,31 +103,33 @@ for (const [name, viewport] of VIEWPORTS) {
       await expect(root.getByRole("link", { name: /Nobirth Example/ })).toHaveCount(0);
     });
 
-    test("search: flag off is today's line", async ({ page }) => {
+    test("search: flag off reads no 'living' and no open range", async ({ page }) => {
       const seen = await stub(page, { on: false });
       await page.goto("/search/?q=Example&hfy_flags=searchV2", { waitUntil: "domcontentloaded" });
-      await expect(meta(page, "Old Example")).toHaveText("b. 1920 · living");
+      await expect(meta(page, "Old Example")).toHaveText("born 1920");
+      await expect(meta(page, "Active Example")).toHaveText("born 1920");
       expect(seen.lifeState).toBe(0);
     });
 
-    test("tree: the focus line says status unknown, an active member stays as before", async ({ page }) => {
+    test("tree: the focus line shows recorded facts only; a confirmed-living mark adds 'living'", async ({ page }) => {
       await stub(page);
+      const dim = () => page.locator("[data-tree-focus] .hfy-tree__dim").first();
       await page.goto(`/tree/?focus=${OLD}`, { waitUntil: "domcontentloaded" });
-      await expect(page.locator("[data-tree-focus] .hfy-tree__dim").first()).toContainText("born 1920 · status unknown");
+      await expect(dim()).toContainText("born 1920");
+      await expect(dim()).not.toContainText(SILENT);
       await page.goto(`/tree/?focus=${ACTIVE}`, { waitUntil: "domcontentloaded" });
-      await expect(page.locator("[data-tree-focus] .hfy-tree__dim").first()).toContainText("born 1920");
-      await expect(page.locator("[data-tree-focus] .hfy-tree__dim").first()).not.toContainText("status unknown");
+      await expect(dim()).toContainText("born 1920 \u00b7 living");
       await page.goto(`/tree/?focus=${NOBIRTH}`, { waitUntil: "domcontentloaded" });
-      await expect(page.locator("[data-tree-focus] .hfy-tree__dim").first()).toContainText("birth year unknown");
+      await expect(dim()).toContainText("years unknown");
       await noSideways(page);
       expect(await axeViolations(page)).toEqual([]);
     });
 
     test("tree: flag off", async ({ page }) => {
       const seen = await stub(page, { on: false });
-      await page.goto(`/tree/?focus=${OLD}`, { waitUntil: "domcontentloaded" });
+      await page.goto(`/tree/?focus=${ACTIVE}`, { waitUntil: "domcontentloaded" });
       await expect(page.locator("[data-tree-focus] .hfy-tree__dim").first()).toContainText("born 1920");
-      await expect(page.locator("[data-tree-focus] .hfy-tree__dim").first()).not.toContainText("status unknown");
+      await expect(page.locator("[data-tree-focus] .hfy-tree__dim").first()).not.toContainText(/living|status unknown/);
       expect(seen.lifeState).toBe(0);
     });
   });

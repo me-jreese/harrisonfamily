@@ -243,7 +243,7 @@ describe("the published index reader", () => {
 describe("On this day with the marks", () => {
   const person = (n, lifeState) => ({ grampsId: `ITEST${n}`, displayName: `Test Person ${String.fromCharCode(64 + n)}`, lifeState, private: false });
   const birth = (n, year) => ({ handle: `b${n}`, typeCode: TYPE.BIRTH, date: { year, modifier: 0, quality: 0 }, participants: [{ grampsId: `ITEST${n}`, role: "Primary" }], place: "", description: "", private: false });
-  // 2027-10-13: ITEST1 is 100 (unknown by age), ITEST2 is 70 (living by age), ITEST3 is 100, deceased and published so.
+  // 2027-10-13: ITEST1 is 100, ITEST2 is 70 (both published living; HFY-TSK-447: age decides nothing, only a mark does), ITEST3 is 100, deceased and published so.
   const ROWS = [[1, 1927, "living"], [2, 1957, "living"], [3, 1927, "deceased"]]; // (the module shows at most three lines a day, so no fourth person)
   const source = { async version() { return "e"; }, async snapshot() { return { version: "e", events: ROWS.map(([n, y]) => birth(n, y)), persons: ROWS.map(([n, , s]) => person(n, s)) }; } };
   const items = async (w, token) => (await w.call("GET", "/api/onthisday", { token, query: { date: "2027-10-13" }, ct: undefined })).body.items.map((i) => i.id).sort();
@@ -251,14 +251,17 @@ describe("On this day with the marks", () => {
   let token, admin;
   beforeEach(async () => { [token, admin] = await Promise.all([signToken("ITEST9"), signToken(ADMIN)]); });
 
-  it("no marks: as before (the old person is left out, the younger ones and the deceased stay)", async () => {
-    expect(await items(mk(), token)).toEqual(["birth:ITEST2", "birth:ITEST3"]);
+  it("no marks: every line stays, but nobody published living is celebrated (neutral past-tense lines, whatever the age)", async () => {
+    expect(await items(mk(), token)).toEqual(["birth:ITEST1", "birth:ITEST2", "birth:ITEST3"]);
+    const tone = async (w, id) => (await w.call("GET", "/api/onthisday", { token, query: { date: "2027-10-13" }, ct: undefined })).body.items.find((i) => i.id === id).tone;
+    expect(await tone(mk(), "birth:ITEST1")).toBe("neutral");
+    expect(await tone(mk(), "birth:ITEST2")).toBe("neutral");
   });
 
   it("a deceased mark leaves out the birthday line at any age; no memorial line is added", async () => {
     const w = mk();
     await post(w, admin, "mark", { person: "ITEST2", state: "deceased" });
-    expect(await items(w, token)).toEqual(["birth:ITEST3"]);
+    expect(await items(w, token)).toEqual(["birth:ITEST1", "birth:ITEST3"]);
     const body = (await w.call("GET", "/api/onthisday", { token, query: { date: "2027-10-13" }, ct: undefined })).body;
     expect(body.items.every((i) => i.kind === "birth")).toBe(true); // nothing of kind death or burial appeared
   });

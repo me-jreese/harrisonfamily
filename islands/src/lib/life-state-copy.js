@@ -1,14 +1,14 @@
-// Life state on the pages (HFY-TSK-427, HFY-ISS-031, rulings P5-R2 to P5-R5; flag lifeStateV1, default false). Pure: no DOM, no fetch.
-// The rule is shared/life-state.mjs (deceased | living | unknown); this file is the copy and the one question the pages ask:
-// "does this page say 'status unknown' for this person?". Display only (P5-R5): it never changes what is hidden for privacy, never
-// reads or writes the published isLiving flag beyond "the data says no death", and never writes a death.
-// 11ty/js/person-page.js is a classic script that cannot import this file: it carries the same strings and the same 12-line rule,
+// Life state on the pages (HFY-TSK-427, HFY-ISS-031; explicit facts only since HFY-TSK-447, ruling P5-R11; flag lifeStateV1). Pure: no DOM, no fetch.
+// The precedence engine is shared/life-state.mjs (admin logic: deceased | living | unknown). The DISPLAY asks only two questions of it: "is there a confirmed-living
+// mark?" and "is there a confirmed-deceased mark?". Evidence and age never put a word on a page. Display only: it never changes what is hidden for privacy,
+// never reads or writes the published isLiving flag beyond "the data says no death", and never writes a death.
+// 11ty/js/person-page.js is a classic script that cannot import this file: it carries the same strings and the same rule,
 // and tests/client/person-page-life-state.test.mjs pins its copies equal to these (and to shared/life-state.mjs).
 import { lifeStateDetail, LIFE_STATE } from "../../../shared/life-state.mjs";
 
-import { FLAG, STATUS_UNKNOWN_COPY, NO_BIRTH_YEAR_COPY, HELP_FILL_IN_COPY, HELP_FILL_IN_HREF, DECEASED_UNKNOWN_COPY, MARK_LIVING_COPY, MARK_DECEASED_COPY, unknownLine, deceasedUnknownLine } from "./life-state-words.js";
+import { FLAG, LIVING_COPY, DECEASED_UNKNOWN_COPY, MARK_LIVING_COPY, MARK_DECEASED_COPY, deceasedUnknownLine, yearsLine } from "./life-state-words.js";
 
-export { FLAG, STATUS_UNKNOWN_COPY, NO_BIRTH_YEAR_COPY, HELP_FILL_IN_COPY, HELP_FILL_IN_HREF, DECEASED_UNKNOWN_COPY, MARK_LIVING_COPY, MARK_DECEASED_COPY, unknownLine, deceasedUnknownLine };
+export { FLAG, LIVING_COPY, DECEASED_UNKNOWN_COPY, MARK_LIVING_COPY, MARK_DECEASED_COPY, deceasedUnknownLine, yearsLine };
 
 /**
  * The display state of a person the published data calls living (no death recorded), with lifeStateV1 on: { state, yearUnknown, reason } from
@@ -25,14 +25,10 @@ export function lifeView(ls, { id, living, birthYear, deathYear } = {}) {
   });
 }
 
-/**
- * Is this person shown as "status unknown"? `ls` is the loaded state ({enabled, evidence, confirmed, deceased, now}) or null/undefined. Always false with
- * the flag off, and for anyone the published data does not call living (`living` must be exactly true: a person with a recorded death, or with no flag
- * at all, keeps today's words).
- */
-export function isStatusUnknown(ls, who = {}) {
+/** HFY-TSK-447: does this person carry a confirmed-living mark (and no recorded death, and no deceased mark)? The only way a page may say "living". */
+export function isMarkedLiving(ls, who = {}) {
   const v = lifeView(ls, who);
-  return Boolean(v) && v.state === LIFE_STATE.unknown;
+  return Boolean(v) && v.state === LIFE_STATE.living && v.reason === "marked-living";
 }
 
 /** Does this person carry the confirmed-deceased mark with no death date ("born 1920 \u00b7 died, year unknown")? Only for a person with no recorded death. */
@@ -41,8 +37,8 @@ export function isMarkedDeceased(ls, who = {}) {
   return Boolean(v) && v.state === LIFE_STATE.deceased && v.yearUnknown === true;
 }
 
-/** HFY-TSK-445: with lifeStateV1 on, may a text about this person name a death? Only with a recorded death or the confirmed-deceased mark. true with the flag off (today's words). */
+/** May a text about this person name a death? Only with a recorded death (`deathYear`) or the confirmed-deceased mark. */
 export function mayNameDeath(ls, who = {}) {
   const v = lifeView(ls, who);
-  return !v || (v.state === LIFE_STATE.deceased);
+  return Boolean(who && who.living !== true) || Boolean(v && v.state === LIFE_STATE.deceased);
 }

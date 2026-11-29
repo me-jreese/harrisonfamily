@@ -28,10 +28,10 @@ test("the focus card: face, name, years in words, one place line from the real p
 });
 
 test("years in words: approximate, unknown, living, death only", () => {
-  assert.equal(navigatorModel(g, "I8003").focus.years, "about 1928 to unknown");
+  assert.equal(navigatorModel(g, "I8003").focus.years, "born about 1928");
   assert.equal(navigatorModel(g, "I8010").focus.years, "years unknown");
   assert.equal(navigatorModel(g, "I8020").focus.years, "born 1978");
-  assert.equal(navigatorModel(g, "I8011").focus.years, "about 1951 to unknown");
+  assert.equal(navigatorModel(g, "I8011").focus.years, "born about 1951");
 });
 
 test("initials stand in when there is no face, and a bad face path is never used (no guessed crop)", () => {
@@ -102,7 +102,7 @@ test("every rel value: adopted, step and foster get a text badge and a word in t
   for (const id of ["I8025", "I8026", "I8027", "I8028"]) assert.deepEqual(kids[id].badges, [], id); // sponsored, none, custom, unknown
   const parents = navigatorModel(g, "I8001").parents.cards;
   assert.deepEqual(parents.map((c) => c.badges), [[], ["adopted"]]);
-  assert.equal(parents[1].label, "Tess Marlow, adopted mother, about 1928 to unknown");
+  assert.equal(parents[1].label, "Tess Marlow, adopted mother, born about 1928");
 });
 
 test("every card's accessible name is 'name, role, years'", () => {

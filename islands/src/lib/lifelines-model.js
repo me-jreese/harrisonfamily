@@ -7,7 +7,7 @@
 // What a row shows (graph v1 carries a birth year, a death year, one `yearApprox` flag and `living`; it carries no union id on events and no
 // union year, so a marriage year is never used):
 //   line   a birth year and a death year (the death year is always null for a living person)
-//   ongoing a living person with a birth year: the line runs to `today` and the end is solid (the future is not drawn)
+//   ongoing a person with a confirmed-living mark and a birth year: the line runs to `today` and the end is solid (the future is not drawn)
 //   dot    a person with exactly one known year: a one-event person is a dot
 //   none   no known year: a row with the name and "years unknown", and no mark
 // Uncertain ends fade (the TimeNets encoding): `yearApprox` fades the start and the end of a line; a dot is a hollow dot. The years are in words
@@ -28,7 +28,7 @@
 export const MAX_LINES = 40;
 
 import { placeChain } from "./navigator-model.js";
-import { STATUS_UNKNOWN_COPY } from "./life-state-words.js";
+import { LIVING_COPY } from "./life-state-words.js";
 
 const isNum = (n) => typeof n === "number" && Number.isFinite(n);
 
@@ -37,8 +37,9 @@ export function markOf(p, today) {
   const b = isNum(p.birthYear) ? p.birthYear : null;
   const d = p.living ? null : isNum(p.deathYear) ? p.deathYear : null;
   const fuzzy = p.yearApprox === true;
-  // lifeStateV1: a person of unknown status has no open line to today (that would draw an age): a dot at the birth year, or nothing.
-  if (p.lifeUnknown === true || p.lifeDeceased === true) return b === null ? { kind: "none", fuzzy: false } : { kind: "dot", start: b, end: b, ongoing: false, fuzzy };
+  // Explicit facts only (HFY-TSK-447): an open line to today implies "still alive", so it is drawn only for a confirmed-living mark (`lifeLiving`). A person with
+  // no recorded death and no mark, or with the confirmed-deceased mark, gets a dot at the birth year (or nothing).
+  if ((p.living && p.lifeLiving !== true) || p.lifeDeceased === true) return b === null ? { kind: "none", fuzzy: false } : { kind: "dot", start: b, end: b, ongoing: false, fuzzy };
   if (p.living) {
     if (b === null) return { kind: "none", fuzzy: false };
     // A birth year in the future of `today` (bad data) is a dot rather than a backwards line.
@@ -244,7 +245,7 @@ export function branchesOf(model) {
 }
 
 const born = (p) => (p.birthYear == null ? "unknown" : `${p.yearApprox ? "about " : ""}${p.birthYear}`);
-const died = (p) => (p.lifeUnknown === true ? STATUS_UNKNOWN_COPY : p.lifeDeceased === true ? "year unknown" : p.living ? "living" : p.deathYear == null ? "unknown" : String(p.deathYear));
+const died = (p) => (p.lifeDeceased === true ? "year unknown" : p.living ? (p.lifeLiving === true ? LIVING_COPY : "\u2014") : p.deathYear == null ? "\u2014" : String(p.deathYear));
 
 /**
  * The table equivalent of the lifelines (the screen-reader path): one entry per line row, in the lifelines' own order, so the table lists exactly

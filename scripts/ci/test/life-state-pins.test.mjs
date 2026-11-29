@@ -83,3 +83,23 @@ describe("P5-R5: the life-state rule is display only", () => {
     });
   }
 });
+
+// HFY-TSK-447 (ruling P5-R11): display says only what the database holds. The lines that implied a status from the ABSENCE of a death date are gone from every display
+// surface, and the person page prints no status line and no "help fill in" link. (The protections above are untouched: this only reads display copy.)
+describe("explicit facts only: the retired status words are not in any display source", () => {
+  const SURFACES = [
+    "11ty/js/person-page.js", "shared/onthisday-copy.mjs", "islands/src/lib/life-state-words.js", "islands/src/lib/life-state-copy.js", "islands/src/lib/tree-data.js",
+    "islands/src/lib/people-corpus.js", "islands/src/lib/lifelines-model.js", "islands/src/lib/life-dates-model.js", "islands/src/islands/search.jsx", "islands/src/islands/life-dates.jsx"
+  ];
+  for (const rel of SURFACES) {
+    it(`${rel} has no "status unknown", "birth year unknown", "help fill in" or "to unknown" string`, () => {
+      const code = read(rel).split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
+      assert.doesNotMatch(code, /status unknown|birth year unknown|help fill in|\bto unknown\b|date of death unknown|no death recorded/);
+    });
+  }
+  it("a display never derives \"living\" from the absence of a death: the person page and the corpus say it only after a confirmed-living mark", () => {
+    assert.match(read("11ty/js/person-page.js"), /lifeIsMarkedLiving\(lifeStateData, \{ id, living \}\)/);
+    assert.match(read("islands/src/lib/people-corpus.js"), /living: livingMark && !deceasedMark/);
+    assert.match(read("islands/src/lib/lifelines-model.js"), /p\.living && p\.lifeLiving !== true/);
+  });
+});

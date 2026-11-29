@@ -7,7 +7,7 @@ const ASSET_V = {
   "theme": "122efaf5",
   "manifest": "c0f9b5fc",
   "shell": {
-    "js": "70c436ab",
+    "js": "ddc13899",
     "css": "6aa10a05"
   },
   "notify": "9a3183f2"

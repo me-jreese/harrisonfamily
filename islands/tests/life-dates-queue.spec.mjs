@@ -58,20 +58,21 @@ for (const [name, viewport] of VIEWPORTS) {
       await expect(q(page, "card")).toHaveCount(0);
     });
 
-    test("the first card: oldest birth first, keypad input focused, progress, 'died, year unknown', 44 px targets, no sideways scroll, no archive words", async ({ page }) => {
+    test("the first card: oldest birth first, keypad input focused, progress, no death wording, 44 px targets, no sideways scroll, no archive words", async ({ page }) => {
       await open(page);
       await expect(q(page, "name")).toHaveText("Gus Example");
       await expect(q(page, "known")).toHaveText("born 1830");
-      await expect(page.getByLabel("what year did Gus Example die?")).toBeFocused();
+      await expect(page.getByLabel("what do you know about Gus Example's dates?")).toBeFocused();
       const year = q(page, "year");
       await expect(year).toHaveAttribute("inputmode", "numeric");
       expect(await year.evaluate((el) => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16);
       await expect(q(page, "progress")).toHaveText("0 of 5 people in this branch");
       const bar = page.getByRole("progressbar", { name: "people done in this branch" });
       await expect(bar).toHaveAttribute("aria-valuemax", "5");
-      await expect(q(page, "unknown")).toHaveText("died, year unknown");
+      await expect(q(page, "unknown")).toHaveCount(0); // HFY-TSK-447: no "died, year unknown" button for a person with no confirmed death
+      expect(await q(page, "card").innerText()).not.toMatch(/\bdie[ds]?\b|death|deceased/i);
       await expect(q(page, "save")).toHaveText("save and next");
-      for (const n of ["save", "skip", "dontknow", "unknown"]) expect((await q(page, n).boundingBox()).height).toBeGreaterThanOrEqual(44);
+      for (const n of ["save", "skip", "dontknow"]) expect((await q(page, n).boundingBox()).height).toBeGreaterThanOrEqual(44);
       expect((await q(page, "save").boundingBox()).height).toBeGreaterThanOrEqual(56);
       const skip = await q(page, "skip").boundingBox();
       const dk = await q(page, "dontknow").boundingBox();
@@ -90,7 +91,7 @@ for (const [name, viewport] of VIEWPORTS) {
       await expect(q(page, "status")).toHaveText("sent for review. next: Bram Example.");
       await expect(q(page, "added")).toHaveText("you've added 1");
       await expect(q(page, "progress")).toHaveText("2 of 5 people in this branch");
-      await expect(page.getByLabel("what year did Bram Example die?")).toBeFocused();
+      await expect(page.getByLabel("what do you know about Bram Example's dates?")).toBeFocused();
       expect(await page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith("hfy:lifedates:pending:")))).toEqual(["hfy:lifedates:pending:I0007"]);
     });
 
@@ -150,13 +151,6 @@ for (const [name, viewport] of VIEWPORTS) {
       await q(page, "save").click();
       await expect(q(page, "error")).toHaveText("died can't be before born.");
       expect(state.posts).toEqual([]);
-    });
-
-    test("'died, year unknown' sends an unknown death", async ({ page }) => {
-      const state = await open(page);
-      await q(page, "unknown").click();
-      await expect(q(page, "name")).toHaveText("Bram Example");
-      expect(state.posts).toEqual([{ target: "Person:hI0007", death: { unknown: true } }]);
     });
 
     test("over 120 years asks 'are you sure?' and sends confirm only on yes", async ({ page }) => {

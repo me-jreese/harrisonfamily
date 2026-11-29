@@ -1,6 +1,6 @@
 // Life dates rapid-entry queue (HFY-TSK-388-0E, flag lifeDatesV1; BRD 5.7, D-17..D-28, D-26, board B6; rulings P4-R2, P4-R20, P4-R28). Pure: no DOM, no CSS.
 // Source: the published people list the person pages use (/person/index.json, `lifespanSummary` and `birthYear`). The cutoff is rolling now minus 100
-// years (P4-R20). It orders the queue and unlocks 'died, year unknown'; it never marks anyone. Rows, in this order: people born before the cutoff with
+// years (P4-R20). It orders the queue; it never marks anyone. Rows, in this order: people born before the cutoff with
 // no death on file (oldest birth first, a 'death' card), then people with no birth year (a separate 'birth' card). Born after the cutoff with no death
 // is not asked about (likely living). The words "event", "life event", "role", "MediaRef" and "region" never appear in anything the member reads.
 import { lifeView } from "./life-state-copy.js";
@@ -17,8 +17,6 @@ export const COPY = Object.freeze({
   saving: "saving",
   skip: "skip",
   dontKnow: "i don't know",
-  unknownDeath: "died, year unknown",
-  unknownNote: "an admin will look at this before anything changes.",
   enterYear: "enter a year, like 1890.",
   yes: LD.sureYes,
   no: LD.sureNo,
@@ -35,15 +33,14 @@ export const COPY = Object.freeze({
   pendingNote: "pending review"
 });
 
-/** HFY-TSK-445: how a card talks about a person with no death on file. "plain" is today's wording (lifeStateV1 off, or a birth card); "neutral" names no death
- *  (the person has no confirmed death); "deceased" is the person an admin marked confirmed deceased, who may be asked the year. */
+/** HFY-TSK-445, 447: how a card talks about a person with no death on file. "plain" is a birth card; "neutral" names no death (the person has no confirmed death, under any
+ *  flag or age); "deceased" is the person an admin marked confirmed deceased, who may be asked the year. */
 export function cardMode(ls, row) {
   if (row.kind !== "death") return "plain";
   const v = lifeView(ls, { id: row.id, living: true, birthYear: row.bornYear });
-  if (!v) return "plain";
-  return v.state === "deceased" ? "deceased" : "neutral";
+  return v && v.state === "deceased" ? "deceased" : "neutral";
 }
-export const ask = (row, mode = "plain") => (row.kind === "birth" ? `what year was ${row.name} born?` : mode === "neutral" ? `add what you know about ${row.name}` : `what year did ${row.name} die?`);
+export const ask = (row, mode = "plain") => (row.kind === "birth" ? `what year was ${row.name} born?` : mode === "neutral" ? `what do you know about ${row.name}'s dates?` : `what year did ${row.name} die?`);
 export const knownLine = (row) => (row.kind === "death" ? `born ${row.bornYear}` : "birth year not recorded");
 export const progressText = (n, total) => `${n} of ${total} people in this branch`;
 export const addedText = (n) => `you've added ${n}`;

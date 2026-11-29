@@ -11,7 +11,7 @@ Use this page, as an admin, to put one permanent mark on a whole list of people 
 ## What each mark does
 
 - **Confirmed deceased, death year unknown.** The person is shown as deceased with no year. The mark is permanent and replaces a confirmed living mark. It never writes a death date. A person who already has a death date recorded is left as they are.
-- **Confirmed living.** The person is shown as living and never as "status unknown". The mark is permanent and replaces a confirmed deceased mark. A death date that is already recorded overrides it, so those people are skipped.
+- **Confirmed living.** The person may be shown as living; nobody else is (a profile says "living" only for this mark). The mark is permanent and replaces a confirmed deceased mark. A death date that is already recorded overrides it, so those people are skipped.
 
 ## Steps
 
