@@ -44,6 +44,7 @@ describe("GET /api/life-state: the evidence", () => {
       asOf: "2027-10-13T12:00:00.000Z",
       evidence: [{ person: "ITEST1", at: "2027-09-20" }, { person: "ITEST2", at: "2026-11-02" }, { person: "ITEST3", at: "2026-01-15" }],
       confirmed: [],
+      deceased: [],
     });
   });
 
@@ -100,8 +101,8 @@ describe("GET /api/life-state: the evidence", () => {
     const r = await get(w, member);
     const text = JSON.stringify(r.body);
     expect(text).not.toMatch(/@|example|Test Person|PASSKEY|ALLOW|LINK|cred-/);
-    expect(Object.keys(r.body).sort()).toEqual(["asOf", "confirmed", "evidence"]);
-    for (const row of [...r.body.evidence, ...r.body.confirmed]) expect(Object.keys(row).sort()).toEqual(["at", "person"]);
+    expect(Object.keys(r.body).sort()).toEqual(["asOf", "confirmed", "deceased", "evidence"]);
+    for (const row of [...r.body.evidence, ...r.body.confirmed, ...r.body.deceased]) expect(Object.keys(row).sort()).toEqual(["at", "person"]);
   });
 
   it("latestInWindow is pure: the newest in-window date per person, junk ignored", () => {
@@ -123,13 +124,13 @@ describe("the confirmed-living mark", () => {
     expect(r.status).toBe(200);
     expect(r.body).toEqual({ person: "ITEST4", at: "2027-10-13" });
     expect((await confirm(admin, { person: "ITEST5", at: "2027-03-02" })).body).toEqual({ person: "ITEST5", at: "2027-03-02" });
-    expect((await confirm(admin, { person: "ITEST6", at: "2020-01-01T00:00:00Z" })).status).toBe(200); // accepted, but outside the window it is no evidence
+    expect((await confirm(admin, { person: "ITEST6", at: "2020-01-01T00:00:00Z" })).status).toBe(200); // a mark is permanent (HFY-TSK-444): the 24 month window is for activity evidence only
     const g = (await get(w, member)).body;
-    expect(g.confirmed).toEqual([{ person: "ITEST4", at: "2027-10-13" }, { person: "ITEST5", at: "2027-03-02" }]);
+    expect(g.confirmed).toEqual([{ person: "ITEST4", at: "2027-10-13" }, { person: "ITEST5", at: "2027-03-02" }, { person: "ITEST6", at: "2020-01-01" }]);
     expect(g.evidence).toEqual([]);
     expect(lifeState({ birthYear: 1920, confirmedLivingAt: g.confirmed[0].at, now: new Date(T0) })).toBe("living");
     const item = (await w.ddb.send(new cmds.GetCommand({ TableName: TABLE, Key: confirmKeys("ITEST4") }))).Item;
-    expect(item).toMatchObject({ entity: "life-confirmed", person: "ITEST4", by: ADMIN });
+    expect(item).toMatchObject({ entity: "life-confirmed", person: "ITEST4", state: "living", by: ADMIN });
   });
 
   it("a mark renews, a mark is removed, and removing nothing writes nothing", async () => {
@@ -182,10 +183,10 @@ describe("the flag lifeStateV1 gates every route", () => {
     expect((await world().call("GET", "/api/life-state", { ct: undefined })).status).toBe(401);
   });
 
-  it("caps.json lists the three routes behind lifeStateV1", () => {
+  it("caps.json lists the five routes behind lifeStateV1", () => {
     const acts = buildCaps().actions.filter((a) => a.name.startsWith("lifeState."));
     expect(acts.map((a) => `${a.name} ${a.method} ${a.path}`).sort()).toEqual([
-      "lifeState.confirm POST /api/life-state/confirm", "lifeState.get GET /api/life-state", "lifeState.unconfirm DELETE /api/life-state/confirm/:person",
+      "lifeState.bulk POST /api/life-state/bulk", "lifeState.confirm POST /api/life-state/confirm", "lifeState.get GET /api/life-state", "lifeState.mark POST /api/life-state/mark", "lifeState.unconfirm DELETE /api/life-state/confirm/:person",
     ]);
     for (const a of acts) expect(a.gate).toEqual({ feature: "lifeStateV1" });
     expect(buildCaps().mcp.tools.some((t) => t.action.startsWith("lifeState."))).toBe(false);
@@ -203,7 +204,10 @@ describe("P5-R5: display only, the protections do not move", () => {
     }
     expect(readFileSync(join(ROOT, "api/src/onthisday/select.js"), "utf8")).toMatch(/n <= 100/);
   });
-  it("life-state.js never writes or reads the published isLiving flag or a death", () => {
-    expect(readFileSync(join(ROOT, "api/src/life-state.js"), "utf8").replace(/^\/\/.*$/gm, "")).not.toMatch(/isLiving|death_ref|hasDeath/);
+  it("life-state.js never writes or reads the published isLiving flag or a death record; only life-state-index.js reads isLiving, read-only", () => {
+    const code = (f) => readFileSync(join(ROOT, f), "utf8").replace(/^\s*(\/\/|\*|\/\*\*).*$/gm, "");
+    expect(code("api/src/life-state.js")).not.toMatch(/isLiving|death_ref|deathYear/);
+    expect(code("api/src/life-state-index.js")).not.toMatch(/PutCommand|Transact|death_ref|\.isLiving\s*=[^=]/);
+    expect(code("api/src/onthisday/service.js")).not.toMatch(/isLiving/);
   });
 });
