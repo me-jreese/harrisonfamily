@@ -6,8 +6,11 @@ import { parseCsv } from "./csv.mjs";
 import { toCsv } from "./csv.mjs";
 import { FIELD_NAMES, mapRow, headerLooksRight } from "./columns.mjs";
 import { buildTree, parseAllowlist } from "./tree.mjs";
-import { matchPerson, diffRespondent } from "./match.mjs";
-import { parseFacts, classifyFact, FACT_STATUSES } from "./facts.mjs";
+import { diffRespondent } from "./match.mjs";
+import { parseFacts, classifyFact, FACT_STATUSES, hasDay } from "./facts.mjs";
+import { makeResolver } from "./resolver.mjs";
+import { ID_RE } from "./namelayer.mjs";
+import { norm } from "./names.mjs";
 import { IntakeError, codeOf } from "./errors.mjs";
 import { createS3 } from "./s3.mjs";
 
@@ -15,6 +18,7 @@ const KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._/=-]{0,200}$/;
 const EMAIL_RE = /^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/;
 const OUT = "out/";
 
+const yearOfText = (t) => /(1[0-9]{3}|20[0-9]{2})/.exec(String(t ?? ""))?.[1] ?? "";
 const key = (k) => { if (typeof k !== "string" || !KEY_RE.test(k) || k.includes("..") || k.includes("//")) throw new IntakeError("bad_key"); return k; };
 const bucketOf = (env, name) => { const b = env[name]; if (!b) throw new IntakeError(`${name.toLowerCase()}_unset`); return b; };
 
@@ -33,7 +37,7 @@ function summarize(rows) {
   return { rows: rows.length, filled };
 }
 
-const count = () => ({ same: 0, new: 0, conflict: 0 });
+const count = () => ({ same: 0, new: 0, conflict: 0, "adds-birth-year": 0 });
 
 async function runMatch({ s3, env, event }) {
   const siteBucket = bucketOf(env, "SITE_BUCKET"), configBucket = bucketOf(env, "CONFIG_BUCKET"), intake = bucketOf(env, "INTAKE_BUCKET");
@@ -51,7 +55,7 @@ async function runMatch({ s3, env, event }) {
   const allow = parseAllowlist(JSON.parse(allowRaw));
 
   const match = [["row", "grampsId", "confidence", "candidates"]];
-  const review = [["row", "source", "kind", "form_value", "tree_value", "candidate_id", "confidence", "status"]];
+  const review = [["row", "source", "kind", "form_value", "tree_value", "candidate_id", "confidence", "status", "why", "covers"]];
   const invitees = [["email", "grampsId", "display_name", "on_allowlist", "living"]];
   const gap = [["source", "relation", "as_written", "related_id", "reason"]];
   const additions = {};
@@ -60,23 +64,27 @@ async function runMatch({ s3, env, event }) {
   const em = { total: 0, matched: 0, alreadyOnAllowlist: 0, new: 0, allowlistMismatch: 0 };
   const seenEmail = new Set();
   let rv = 0;
-  const addReview = (source, kind, fv, tv, cand, conf) => review.push([++rv, source, kind, fv, tv, cand, conf, ""]);
+  const addReview = (source, kind, fv, tv, cand, conf, why = "", covers = 1) => review.push([++rv, source, kind, fv, tv, cand, conf, "", why, covers]);
+  const R = makeResolver(tree, { compareLegacy: event.compareLegacy === true });
 
   for (const { n, rec } of rows) {
-    const mm = matchPerson(tree, { given: rec.given, surname: rec.maiden, birthYear: Number(/\d{4}/.exec(rec.birthYear)?.[0]) || null });
+    const by = Number(/\d{4}/.exec(rec.birthYear)?.[0]) || null;
+    const direct = [rec.given, rec.maiden].map((x) => x.trim()).find((x) => ID_RE.test(x));
+    const r = R.resolve(direct || `${rec.given} ${rec.maiden}`.trim(), { birthYear: by, legacy: { given: rec.given, surnames: [rec.maiden], birthYear: by } });
+    const mm = { confidence: r.cls, candidates: r.candidates.map((c) => c.p) };
     m[mm.confidence]++;
     const ids = mm.candidates.map((c) => c.id);
     match.push([n, mm.confidence === "exact" || mm.confidence === "probable" ? ids[0] : "", mm.confidence, mm.confidence === "ambiguous" ? ids.join(";") : ""]);
     const matched = mm.confidence === "exact" || mm.confidence === "probable";
     const p = matched ? mm.candidates[0] : null;
     if (mm.confidence === "probable" || mm.confidence === "ambiguous") {
-      for (const c of mm.candidates) addReview(`form:${n}`, "match", `${rec.given} ${rec.maiden}`.trim(), c.display, c.id, mm.confidence);
+      for (const c of mm.candidates) addReview(`form:${n}`, "match", `${rec.given} ${rec.maiden}`.trim(), c.display, c.id, mm.confidence, r.candidates.find((x) => x.p === c)?.why.join("+") || "");
     }
     if (mm.confidence === "none" || mm.confidence === "ambiguous") gap.push([`form:${n}`, "respondent", `${rec.given} ${rec.maiden}`.trim(), "", mm.confidence]);
     if (p) {
-      for (const it of diffRespondent(rec, p)) {
+      for (const it of diffRespondent(rec, p, tree)) {
         d[it.status]++;
-        if (it.status !== "same") addReview(`form:${n}`, it.kind, it.formValue, it.treeValue, p.id, mm.confidence);
+        if (it.status !== "same") addReview(`form:${n}`, it.kind, it.formValue, it.treeValue, p.id, mm.confidence, r.why);
         if (it.status === "new" && ["father_name", "mother_name", "spouse", "child"].includes(it.kind)) gap.push([`form:${n}`, it.kind.replace("_name", ""), it.formValue, p.id, "not under this person in the tree"]);
       }
     }
@@ -95,19 +103,48 @@ async function runMatch({ s3, env, event }) {
   }
 
   const facts = Object.fromEntries(FACT_STATUSES.map((s) => [s, 0]));
-  let factRows = 0;
-  for (const fk of factsKeys) {
-    const list = parseFacts(await s3.getText(intake, fk));
-    list.forEach((f, i) => {
-      const c = classifyFact(tree, f);
-      facts[c.status]++; factRows++;
-      const src = `facts:${fk.split("/").pop()}:${i + 1}`;
-      if (c.status !== "same") {
-        addReview(src, `fact:${c.status}`, `${f.person_as_written} | ${f.event} | ${f.date_text}`.trim(), c.treeValue || c.candidates.map((p) => p.display).join("; "), c.candidates.map((p) => p.id).join(";"), c.status);
-      }
-      if (c.status === "new-person" || c.status === "no-match") gap.push([src, "fact", f.person_as_written, "", c.status]);
-    });
-  }
+  const frows = [];
+  for (const fk of factsKeys) parseFacts(await s3.getText(intake, fk)).forEach((f, i) => frows.push({ f, fk, i, group: f.source_ref ? `${fk}|${norm(f.source_ref)}` : "" }));
+  // pass 1 without context; the people matched exactly in a source group then seed relation context for the group's other rows (layer E)
+  const results = frows.map((x) => classifyFact(tree, x.f, R.resolve));
+  const seeds = new Map();
+  frows.forEach((x, j) => { if (x.group && results[j].cls === "exact") { if (!seeds.has(x.group)) seeds.set(x.group, new Map()); seeds.get(x.group).set(results[j].candidates[0].id, results[j].candidates[0]); } });
+  let ctxRows = 0;
+  frows.forEach((x, j) => {
+    const sg = seeds.get(x.group);
+    if (!sg || results[j].cls === "exact") return;
+    const mine = new Set(results[j].candidates.map((p) => p.id));
+    const rel = [...sg.values()].filter((p) => !mine.has(p.id)).map((person) => ({ person, kind: "any" }));
+    if (!rel.length) return;
+    ctxRows++;
+    results[j] = classifyFact(tree, x.f, R.resolve, { rel, key: rel.map((r) => r.person.id).sort().join(";") });
+  });
+  // two source rows that give different days of the same death year are a conflict between sources, not an addition
+  const byDeath = new Map();
+  frows.forEach((x, j) => {
+    const c = results[j];
+    if (!/death|died|burial|buried/.test(norm(x.f.event)) || c.candidates.length !== 1 || !["same", "adds-death-date"].includes(c.status) || !hasDay(x.f.date_text)) return;
+    const k = `${c.candidates[0].id}|${yearOfText(x.f.date_text)}`;
+    if (!byDeath.has(k)) byDeath.set(k, []);
+    byDeath.get(k).push(j);
+  });
+  let conflictSource = 0;
+  for (const js of byDeath.values()) if (new Set(js.map((j) => norm(frows[j].f.date_text))).size > 1) for (const j of js) { results[j].status = "conflict-source"; conflictSource++; }
+  const seenReview = new Map();
+  frows.forEach((x, j) => {
+    const c = results[j], f = x.f;
+    facts[c.status]++;
+    const src = `facts:${x.fk.split("/").pop()}:${x.i + 1}`;
+    if (c.status !== "same") {
+      const dk = `${x.group || src}|${c.key}|${c.status}`;
+      const at = x.group ? seenReview.get(dk) : undefined;
+      if (at !== undefined) { review[at][9]++; return; }
+      if (x.group) seenReview.set(dk, review.length);
+      addReview(src, `fact:${c.status}`, `${f.person_as_written} | ${f.event} | ${f.date_text}`.trim(), c.treeValue || c.candidates.map((p) => p.display).join("; "), c.candidates.map((p) => p.id).join(";"), c.status, c.why);
+    }
+    if (c.status === "new-person" || c.status === "no-match") gap.push([src, "fact", f.person_as_written, "", c.status]);
+  });
+  const factRows = frows.length;
 
   await Promise.all([
     s3.putText(intake, OUT + "match.csv", toCsv(match), "text/csv"),
@@ -116,7 +153,7 @@ async function runMatch({ s3, env, event }) {
     s3.putText(intake, OUT + "gap.csv", toCsv(gap), "text/csv"),
     s3.putText(intake, OUT + "allowlist-additions.json", JSON.stringify(additions, null, 2), "application/json"),
   ]);
-  return { rows: rows.length, treePeople: tree.size, allowlistMissing, matched: m, diff: d, emails: em, facts: { rows: factRows, byStatus: facts }, reviewRows: rv, gapRows: gap.length - 1 };
+  return { rows: rows.length, treePeople: tree.size, allowlistMissing, matched: m, diff: d, emails: em, facts: { rows: factRows, byStatus: facts }, reviewRows: rv, gapRows: gap.length - 1, names: { ...R.telemetry(), contextRows: ctxRows, conflictSource } };
 }
 
 async function runDecisions({ s3, env, event }) {

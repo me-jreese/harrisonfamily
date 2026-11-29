@@ -1,0 +1,69 @@
+// Per-distinct-string resolution with a cache, layer-by-layer classes and counts-only telemetry (HFY-TSK-450).
+// Layers: 0 = the previous classifier (kept for comparison), 1 = normalise + parse, 2 = + candidate generation (phonetic, edit, nickname/initial),
+// 3 = + evidence scoring (death year, sex), 4 = + context propagation (relatives of already matched people). The response carries numbers only.
+import { parseName, resolveParse, FEATURES } from "./namelayer.mjs";
+import { legacyMatch } from "./match.mjs";
+
+const CLASSES = ["exact", "probable", "ambiguous", "none"];
+export const LAYERS = ["normalizeParse", "candidates", "scoring", "context"];
+
+export function makeResolver(tree, { compareLegacy = false } = {}) {
+  const cache = new Map();
+  const T = {
+    strings: 0, nonName: { placeholder: 0, "bare-year": 0, empty: 0 }, patterns: {}, layers: Object.fromEntries(LAYERS.map((l) => [l, 0])),
+    features: Object.fromEntries(FEATURES.map((f) => [f, 0])), classes: Object.fromEntries(CLASSES.map((c) => [c, 0])),
+    residual: { none: 0, ambiguous: 0 }, direct: { id: 0, unknownId: 0 }, relationAnchored: 0,
+  };
+  T.features["id:direct"] = 0;
+  const matrix = {};
+  let legacyExact = 0, lostExact = 0, compared = 0;
+  const bump = (o, k) => { o[k] = (o[k] || 0) + 1; };
+
+  /** raw string -> { kind, cls, candidates:[{p,why,score,cls}], why: "a+b", key }. o: { birthYear, deathYear, hintSurnames, ctx:{rel,key}, legacy:{given,surnames} } */
+  function resolve(raw, o = {}) {
+    const parsed = parseName(raw);
+    if (parsed.kind === "id") {
+      const p = tree.people.get(parsed.id);
+      const key = "id|" + parsed.id;
+      if (!cache.has(key)) { T.strings++; bump(T.patterns, "gramps-id"); if (p) { T.direct.id++; T.features["id:direct"]++; T.classes.exact++; } else { T.direct.unknownId++; T.classes.none++; T.residual.none++; } cache.set(key, 1); }
+      return p ? { kind: "id", cls: "exact", candidates: [{ p, why: ["id:direct"], score: 99, cls: "exact" }], why: "id:direct", key } : { kind: "id", cls: "none", candidates: [], why: "", key };
+    }
+    if (parsed.kind !== "ok" || !parsed.parse) {
+      const label = parsed.kind === "year" ? "bare-year" : parsed.kind;
+      const rk = "n|" + String(raw).trim().toLowerCase();
+      if (!cache.has(rk)) { cache.set(rk, 1); T.strings++; bump(T.nonName, label); bump(T.patterns, label); }
+      return { kind: parsed.kind, cls: "none", candidates: [], why: "", key: rk, nonName: true };
+    }
+    const parse = parsed.parse;
+    const key = JSON.stringify([parse, o.birthYear ?? null, o.deathYear ?? null, o.hintSurnames || [], o.ctx?.key || ""]);
+    const hit = cache.get(key);
+    if (hit) return hit;
+    let relOf = null;
+    if (parse.relation?.of) { const r = resolve(parse.relation.of, {}); if (r.cls === "exact" || r.cls === "probable") relOf = r.candidates[0].p; }
+    const base = { birthYear: o.birthYear ?? null, deathYear: o.deathYear ?? null, hintSurnames: o.hintSurnames || [], rel: o.ctx?.rel || [], relOf };
+    const at = (level) => resolveParse(tree, parse, { ...base, level });
+    const lv = [1, 2, 3, 4].map(at);
+    const fin = lv[3];
+    const res = { kind: "ok", cls: fin.cls, candidates: fin.candidates, why: fin.candidates[0]?.why.join("+") || "", key, patterns: parsed.patterns };
+    cache.set(key, res);
+    T.strings++; T.classes[fin.cls]++;
+    for (const pt of parsed.patterns) bump(T.patterns, pt);
+    const prev0 = compareLegacy && o.legacy ? legacyMatch(tree, o.legacy) : null;
+    const seq = prev0 ? [prev0.confidence, ...lv.map((x) => x.cls)] : [null, ...lv.map((x) => x.cls)];
+    for (let i = 0; i < 4; i++) if (seq[i] != null && seq[i] !== seq[i + 1]) T.layers[LAYERS[i]]++;
+    if (prev0) {
+      compared++; bump(matrix, `${prev0.confidence}>${fin.cls}`);
+      if (prev0.confidence === "exact") { legacyExact++; if (fin.cls !== "exact" || fin.candidates[0].p.id !== prev0.candidates[0].id) lostExact++; }
+    }
+    if (fin.cls === "exact" || fin.cls === "probable") { for (const w of fin.candidates[0].why) T.features[w] = (T.features[w] || 0) + 1; if (o.ctx?.rel?.length && fin.candidates[0].why.some((w) => w.startsWith("relation:"))) T.relationAnchored++; }
+    else if (fin.cls === "none") T.residual.none++; else T.residual.ambiguous++;
+    return res;
+  }
+
+  const telemetry = () => ({
+    distinctStrings: T.strings, nonName: T.nonName, classes: T.classes, patterns: T.patterns, layers: T.layers, features: T.features,
+    residual: T.residual, direct: T.direct, relationAnchored: T.relationAnchored,
+    ...(compareLegacy ? { legacy: { compared, exact: legacyExact, exactLost: lostExact, transitions: matrix } } : {}),
+  });
+  return { resolve, telemetry };
+}
