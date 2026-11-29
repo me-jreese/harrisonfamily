@@ -38,6 +38,7 @@ import { HttpError, logSafeError } from "./http.js";
 import { createNotifier, personIdOf, MAX_SUBJECTS } from "./notify.js";
 import { rsubKeys, recsubGsi } from "./subscriptions.js";
 import { storeView } from "./records/index.js";
+import { isPlaceholderPerson } from "./shared/placeholder.mjs";
 import { logKey, seqKey } from "./sync/store.js";
 
 export const FANOUT_FLAG = "recordSubsV1";
@@ -108,7 +109,7 @@ export function peopleReached(view, startKeys) {
       const node = queue.shift();
       const head = view.heads.get(node);
       if (head?.class === "Person" && head.deleted === false) {
-        if (head.gramps_id) out.add(head.gramps_id);
+        if (head.gramps_id && !isPlaceholderPerson(head.obj)) out.add(head.gramps_id); // nobody is told about the unknown-parent placeholder (HFY-TSK-459)
         if (node !== start) continue;
       }
       for (const src of view.refs.get(node) ?? []) {

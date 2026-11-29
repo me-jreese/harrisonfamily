@@ -20,6 +20,7 @@ import { CLASSES } from "../sync/store.js";
 import { backrefs, byGrampsId, customTypes, get, storeView } from "./index.js";
 import { collectRefs } from "./semantics.js";
 import { DEFAULT_FIELD_POLICY, ownRecord, relationOf } from "./field-policy.js";
+import { isPlaceholderPerson } from "../shared/placeholder.mjs";
 import { ownPerson, viewRecord } from "./read.js";
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -233,6 +234,7 @@ export async function buildBundle(ctx, actor, cls, handle, { fieldPolicy = DEFAU
       const part = await Promise.all(list.slice(i, i + CHUNK).map(async (r) => {
         const h = await get(ctx, r.cls, r.handle);
         if (!h) return null;
+        if (r.cls === "Person" && isPlaceholderPerson(h.obj)) return null; // the unknown-parent placeholder is never offered (HFY-TSK-459)
         if (r.cls === "Person") return [`Person:${r.handle}`, { version: h.version, stub: await personStub(ctx, h.obj, nowYear) }];
         const v = await viewRecord(ctx, actor, { class: r.cls, handle: r.handle, gramps_id: typeof h.obj.gramps_id === "string" ? h.obj.gramps_id : "", version: h.version, obj: h.obj });
         return v ? [`${r.cls}:${r.handle}`, { version: v.version, obj: v.obj }] : null;

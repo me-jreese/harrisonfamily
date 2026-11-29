@@ -24,6 +24,7 @@ import { problem, commit, headerOf, planChanges, readIdem, replayOf, requestHash
 import { compileRelationship, ERROR } from "./relationships.js";
 import { findDuplicates, summarizePerson } from "./duplicates.js";
 import { get, storeView } from "./index.js";
+import { isPlaceholderPerson } from "../shared/placeholder.mjs";
 import { ownPerson, viewRecord } from "./read.js";
 import { MAX_PROPOSAL_OPS } from "./proposals.js";
 import { MAX_OPS as MAX_BATCH_OPS } from "../sync/store.js";
@@ -130,7 +131,7 @@ export async function visiblePeople(ctx, actor, stubs, nowMs) {
     .map((s) => ({ given: s.given, surname: s.surname, gender: s.gender, birthYear: Number.isInteger(s.birthYear) ? s.birthYear : null }));
   if (!usable.length) return [];
   const view = await storeView(ctx);
-  const heads = view.live().filter((h) => h.class === "Person");
+  const heads = view.live().filter((h) => h.class === "Person" && !isPlaceholderPerson(h.obj));
   const cheap = heads.map((h) => summarizePerson(h.obj, null));
   const shortlist = new Set(findDuplicates(usable, cheap, { limit: MAX_CANDIDATES }).flatMap((d) => d.candidates.map((x) => x.handle)));
   const own = actor.admin === true ? null : await ownPerson(ctx, actor);

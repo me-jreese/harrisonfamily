@@ -12,6 +12,7 @@ import { HttpError, logSafeError } from "./http.js";
 import { TxnCancelled, auditItem, transact } from "./txn.js";
 import { byGrampsId, get as getRecord } from "./records/index.js";
 import { defaultHidden } from "./media-browser.js";
+import { isPlaceholderPerson } from "./shared/placeholder.mjs";
 import { ProfileError, createProfileKit, uploadedMediaAvatar } from "@io-kit/profile";
 
 export const LINKS_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -40,7 +41,7 @@ export function createAvatarLookup({ ctx, readIndex, publicBase = "https://harri
       const [index, hidden] = await Promise.all([readIndex(), deps.hidden(ctx)]);
       for (const { handle: personHandle } of await deps.byGrampsId(ctx, "Person", personId)) {
         const person = await deps.get(ctx, "Person", personHandle);
-        if (!person || person.obj.private === true) continue;
+        if (!person || person.obj.private === true || isPlaceholderPerson(person.obj)) continue;
         for (const ref of arr(person.obj.media_list)) {
           if (!isObj(ref) || typeof ref.ref !== "string" || ref.private === true) continue;
           const media = await deps.get(ctx, "Media", ref.ref);
