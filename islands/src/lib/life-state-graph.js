@@ -1,6 +1,6 @@
 // lifeStateV1 on the graph (HFY-TSK-427, display only). Callers of tree-data's loadGraph and cachedGraph pass `markLifeState` as their `mark`, so the
 // <family-navigator> bundle, which reaches tree-data.js for yearsLabel, never pulls in the rule or the evidence read.
-import { isStatusUnknown } from "./life-state-copy.js";
+import { isMarkedDeceased, isStatusUnknown } from "./life-state-copy.js";
 import { loadLifeState } from "./life-state-client.js";
 
 /**
@@ -13,7 +13,9 @@ export async function markLifeState(graph, lifeState = loadLifeState) {
   try { ls = await lifeState(); } catch { ls = null; }
   if (!ls || ls.enabled !== true) return graph;
   for (const p of graph.people()) {
-    if (isStatusUnknown(ls, { id: p.id, living: p.living === true, birthYear: p.birthYear, deathYear: p.deathYear })) p.lifeUnknown = true;
+    const who = { id: p.id, living: p.living === true, birthYear: p.birthYear, deathYear: p.deathYear };
+    if (isStatusUnknown(ls, who)) p.lifeUnknown = true;
+    else if (isMarkedDeceased(ls, who)) p.lifeDeceased = true; // HFY-TSK-445: the confirmed-deceased mark, no year: "born 1920 · died, year unknown"
   }
   return graph;
 }

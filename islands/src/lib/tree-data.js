@@ -2,7 +2,7 @@
 // runs every state in node. The island passes HFYFeatureFlags.dataFetch, which already refreshes the session once on a gate 401 and then
 // retries once (HFY-R66); a 401 that reaches loadGraph is therefore final.
 import { GraphError, parseGraph } from "./family-graph.js";
-import { NO_BIRTH_YEAR_COPY, STATUS_UNKNOWN_COPY } from "./life-state-words.js";
+import { NO_BIRTH_YEAR_COPY, STATUS_UNKNOWN_COPY, deceasedUnknownLine } from "./life-state-words.js";
 
 export const GRAPH_URL = "/person/graph.json";
 
@@ -70,6 +70,7 @@ const yearsOf = (p) => {
   const b = p.birthYear == null ? null : `${p.yearApprox ? "about " : ""}${p.birthYear}`;
   const d = p.deathYear == null ? null : String(p.deathYear);
   if (p.lifeUnknown === true) return b ? `born ${b} \u00b7 ${STATUS_UNKNOWN_COPY}` : NO_BIRTH_YEAR_COPY; // lifeStateV1: never an age, never "living"
+  if (p.lifeDeceased === true) return deceasedUnknownLine(p.birthYear, { about: Boolean(p.yearApprox) }); // HFY-TSK-445: the confirmed-deceased mark, no year
   if (b && d) return `${b} to ${d}`;
   if (b) return p.living ? `born ${b}` : `${b} to unknown`;
   if (d) return `died ${d}`;

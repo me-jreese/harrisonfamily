@@ -7,8 +7,9 @@ import { api } from "../lib/api.js";
 import { newIdempotencyKey } from "../lib/editor-save.js";
 import { readClasses } from "../lib/life-dates-model.js";
 import { memberSub, useEdgeSession } from "../lib/edge-session.js";
+import { loadLifeState } from "../lib/life-state-client.js";
 import { mountIsland } from "../lib/mount.jsx";
-import { COPY, addPending, addedText, alreadySent, ask, candidatesFrom, cardBody, checkCard, createTimingRecorder, debugOn, eligible, errorText, knownLine, progressText, readReply, sentText, sureText } from "../lib/life-dates-queue-model.js";
+import { COPY, addPending, addedText, alreadySent, ask, candidatesFrom, cardMode, cardBody, checkCard, createTimingRecorder, debugOn, eligible, errorText, knownLine, progressText, readReply, sentText, sureText } from "../lib/life-dates-queue-model.js";
 
 // Per-card timing (HFY-TSK-400, O-9): in memory only, read through window.__hfyQueueStats?.() and console.debug, both only with ?hfy_debug=1. Members see nothing.
 const timing = createTimingRecorder();
@@ -35,7 +36,7 @@ async function loadInfo(row) {
   return classes ? { handle, classes } : null;
 }
 
-function Card({ row, handle, onAdvance, onSkip }) {
+function Card({ row, handle, mode = "plain", onAdvance, onSkip }) {
   const id = useId();
   const input = useRef(null);
   const attempt = useRef({ json: "", key: "" });
@@ -78,7 +79,7 @@ function Card({ row, handle, onAdvance, onSkip }) {
     <form className="hfy-lq__card" data-q="card" noValidate onSubmit={(e) => { e.preventDefault(); if (!busy) send({ confirm: sure !== null }); }}>
       <h2 className="hfy-lq__name" data-q="name">{row.name}</h2>
       <p className="hfy-lq__known" data-q="known">{knownLine(row)}</p>
-      <label className="hfy-lq__ask" htmlFor={id}>{ask(row)}</label>
+      <label className="hfy-lq__ask" htmlFor={id}>{ask(row, mode)}</label>
       <input ref={input} id={id} className={`hfy-lq__yr${error ? " hfy-lq__yr--err" : ""}`} type="text" inputMode="numeric" pattern="[0-9]*" maxLength={4} autoComplete="off"
         value={text} aria-invalid={error ? "true" : undefined} aria-describedby={error ? errId : undefined} data-q="year"
         onChange={(e) => { setText(e.target.value.replace(/[^0-9]/g, "")); setError(""); setSure(null); }} />
@@ -98,7 +99,7 @@ function Card({ row, handle, onAdvance, onSkip }) {
             <button type="button" className="hfy-lq__btn" disabled={busy} onClick={onSkip} data-q="skip">{COPY.skip}</button>
             <button type="button" className="hfy-lq__btn" disabled={busy} onClick={onSkip} data-q="dontknow">{COPY.dontKnow}</button>
           </div>
-          {row.kind === "death" && (
+          {row.kind === "death" && mode === "plain" && (
             <div className="hfy-lq__unk">
               <button type="button" className="hfy-lq__btn hfy-lq__btn--quiet" disabled={busy} onClick={() => send({ unknown: true })} data-q="unknown">{COPY.unknownDeath}</button>
               <span className="hfy-lq__note">{COPY.unknownNote}</span>
@@ -119,6 +120,7 @@ function Queue() {
   const [added, setAdded] = useState(0);
   const [sent, setSent] = useState(false);
   const [note, setNote] = useState("");
+  const [ls, setLs] = useState(null); // lifeStateV1 (HFY-TSK-445): the state read, or {enabled: false}; null until read
   const cache = useRef(new Map());
   const lookup = (row) => {
     if (!cache.current.has(row.id)) cache.current.set(row.id, loadInfo(row).catch(() => null));
@@ -128,7 +130,7 @@ function Queue() {
   useEffect(() => {
     let live = true;
     setPhase("loading");
-    loadPeople().then((m) => { if (live) { setRows(candidatesFrom(m)); setIdx(0); setPhase("ready"); } }, () => { if (live) setPhase("failed"); });
+    Promise.all([loadPeople(), loadLifeState()]).then(([m, state]) => { if (live) { setLs(state); setRows(candidatesFrom(m)); setIdx(0); setPhase("ready"); } }, () => { if (live) setPhase("failed"); });
     return () => { live = false; };
   }, [tick]);
 
@@ -192,7 +194,7 @@ function Queue() {
         <div className="hfy-lq__empty" data-q="empty"><h2>{COPY.emptyTitle}</h2><p>{COPY.emptyBody}</p></div>
       )}
       {phase === "ready" && total > 0 && cur === null && <p className="hfy-lq__note">{COPY.finding}</p>}
-      {here && <Card key={here.row.id} row={here.row} handle={here.handle} onAdvance={advance} onSkip={skip} />}
+      {here && <Card key={here.row.id} row={here.row} handle={here.handle} mode={cardMode(ls, here.row)} onAdvance={advance} onSkip={skip} />}
       {cur === "done" && (
         <div className="hfy-lq__empty" data-q="done"><h2>{COPY.doneTitle}</h2>{added > 0 && <p>{addedText(added)}</p>}</div>
       )}

@@ -9,8 +9,8 @@ import "./life-dates.css";
 import { useEffect, useId, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api } from "../lib/api.js";
-import { loadLifeState } from "../lib/life-state-client.js";
-import { isStatusUnknown } from "../lib/life-state-copy.js";
+import { CHANGED_EVENT, commitMark, flagOn, loadLifeState } from "../lib/life-state-client.js";
+import { HELP_FILL_IN_HREF, lifeView } from "../lib/life-state-copy.js";
 import { getMe } from "../lib/me.js";
 import { newIdempotencyKey } from "../lib/editor-save.js";
 import { editHref } from "../lib/editor-model.js";
@@ -24,10 +24,10 @@ function savePending(id, value) {
   try { sessionStorage.setItem(pendingKey(id), JSON.stringify(value)); } catch { /* the line still shows it for this view */ }
 }
 
-export function LifeDatesLine({ shown, pending, unknown = false, children }) {
+export function LifeDatesLine({ shown, pending, unknown = false, deceasedUnknown = false, neutral = false, hide = false, children }) {
   return (
     <div className="hfy-ld__lines">
-      <p className="hfy-ld__line" data-ld="line">{lineText(shown, { unknown })}</p>
+      {!hide && <p className="hfy-ld__line" data-ld="line">{lineText(shown, { unknown, deceasedUnknown, neutral })}</p>}
       {pending && <span className="hfy-ld__pend" data-ld="pending">{COPY.pending}</span>}
       {children}
     </div>
@@ -75,7 +75,50 @@ function Row({ name, label, draft, setDraft, current, error, inputRef }) {
   );
 }
 
-export function LifeDatesEditor({ personId, handle, current, onClose, onSaved }) {
+/**
+ * HFY-TSK-445 (lifeStateV1, admins only): "confirmed living" and "confirmed deceased, year unknown" for a profile with no recorded death. The two are
+ * exclusive (ticking one unticks the other at once); each change saves at once through POST /api/life-state/mark {person, state} (state "none" when the
+ * active one is unticked), rolls back on a failure, and tells the page through commitMark so the header line follows without a reload.
+ */
+export function LifeMarks({ personId, ls }) {
+  const base = ls && ls.deceased && ls.deceased[personId] ? "deceased" : ls && ls.confirmed && ls.confirmed[personId] ? "living" : "none";
+  const [mark, setMark] = useState(base);
+  const [status, setStatus] = useState({ kind: "", text: "" });
+  const busy = useRef(false);
+  useEffect(() => { if (!busy.current) setMark(base); }, [base]);
+  async function toggle(which) {
+    if (busy.current) return;
+    const prev = mark;
+    const next = prev === which ? "none" : which;
+    busy.current = true;
+    setMark(next);
+    setStatus({ kind: "busy", text: COPY.markSaving });
+    try {
+      const res = await api.post("/life-state/mark", { person: personId, state: next });
+      await commitMark(personId, next, res && res.at);
+      setStatus({ kind: "ok", text: COPY.markSaved });
+    } catch (err) {
+      setMark(prev);
+      setStatus({ kind: "err", text: err && err.status === 409 ? COPY.markChanged : COPY.markFailed });
+    } finally { busy.current = false; }
+  }
+  return (
+    <fieldset className="hfy-ld__marks" data-ld="marks" aria-describedby="hfy-ld-marks-status">
+      <legend className="hfy-ld__rowname">{COPY.marksLabel}</legend>
+      <label className="hfy-ld__check">
+        <input type="checkbox" checked={mark === "living"} onChange={() => toggle("living")} data-ld="mark-living" />
+        <span>{COPY.markLiving}</span>
+      </label>
+      <label className="hfy-ld__check">
+        <input type="checkbox" checked={mark === "deceased"} onChange={() => toggle("deceased")} data-ld="mark-deceased" />
+        <span>{COPY.markDeceased}</span>
+      </label>
+      <p id="hfy-ld-marks-status" className={`hfy-ld__note${status.kind === "err" ? " hfy-ld__err" : ""}`} role="status" aria-live="polite" data-ld="mark-status">{status.text}</p>
+    </fieldset>
+  );
+}
+
+export function LifeDatesEditor({ personId, handle, current, onClose, onSaved, marks = null }) {
   const [draft, setDraft] = useState(() => ({ ...draftFrom(current), __id: personId }));
   const [errors, setErrors] = useState({});
   const [sure, setSure] = useState(null); // years, when the "are you sure?" step is showing
@@ -112,6 +155,7 @@ export function LifeDatesEditor({ personId, handle, current, onClose, onSaved })
     <form className="hfy-ld__editor" aria-label={COPY.label} noValidate onSubmit={(e) => { e.preventDefault(); send(sure !== null); }}>
       <Row name="birth" label={COPY.born} draft={draft} setDraft={setDraft} current={current.birth} error={errors.birth} inputRef={first} />
       <Row name="death" label={COPY.died} draft={draft} setDraft={setDraft} current={current.death} error={errors.death} />
+      {marks}
       {sure !== null && (
         <div className="hfy-ld__sure" role="group" aria-label="are you sure?">
           <p className="hfy-ld__err" role="alert" data-ld="sure">{sureText(sure)}</p>
@@ -161,11 +205,26 @@ export function LifeDates({ personId, person }) {
   }, [member, personId]);
   const [ls, setLs] = useState(null); // lifeStateV1: the evidence, or {enabled: false} (no request) with the flag off
   useEffect(() => { let live = true; loadLifeState().then((v) => { if (live) setLs(v); }); return () => { live = false; }; }, []);
+  useEffect(() => { // an admin's tick box (here or elsewhere) changed the marks
+    const on = (e) => { if (e.detail && e.detail.ls) setLs(e.detail.ls); };
+    document.addEventListener(CHANGED_EVENT, on);
+    return () => document.removeEventListener(CHANGED_EVENT, on);
+  }, []);
+  const [helpOn, setHelpOn] = useState(false); // lifeDatesV1: the "help fill in" link (the island itself only runs with it on, the flag read keeps the rule explicit)
+  useEffect(() => { let live = true; flagOn("lifeDatesV1").then((v) => { if (live) setHelpOn(v); }); return () => { live = false; }; }, []);
   const lp = person && person.lifespan;
-  const unknown = isStatusUnknown(ls, { id: personId, living: person && person.isLiving === true, birthYear: lp && lp.birth && lp.birth.year, deathYear: null });
+  const view = lifeView(ls, { id: personId, living: person && person.isLiving === true, birthYear: lp && lp.birth && lp.birth.year, deathYear: null });
   const ready = life.status === "ready";
   const current = ready ? rowsFrom(life.classes) : readLife(person);
   const shown = withPending(current, pending);
+  // HFY-TSK-445: with lifeStateV1 on, a person with no death shown never reads a death word. Until the state is read, that line is not drawn at all.
+  const noDeath = !shown.death;
+  const unknown = Boolean(view) && view.state === "unknown";
+  const deceasedUnknown = Boolean(view) && view.state === "deceased" && view.yearUnknown === true && noDeath;
+  const neutral = Boolean(view) && view.state === "living" && noDeath;
+  const hide = ls === null && person && person.isLiving === true && noDeath;
+  const admin = Boolean(me && me.admin === true);
+  const showMarks = admin && ready && ls && ls.enabled === true && person && person.isLiving === true && !current.death;
   const empty = !current.birth && !current.death;
   function close() { back.current = true; setOpen(false); }
   function saved(reply) {
@@ -180,10 +239,11 @@ export function LifeDates({ personId, person }) {
   }
   return (
     <section className="hfy-ld" aria-label={COPY.label} data-ld="block">
-      <LifeDatesLine shown={shown} pending={Boolean(pending)} unknown={unknown && !(shown.death && shown.death.year)}>
+      <LifeDatesLine shown={shown} pending={Boolean(pending)} unknown={unknown && !(shown.death && shown.death.year)} deceasedUnknown={deceasedUnknown} neutral={neutral} hide={hide}>
+        {neutral && helpOn && member && <a className="hfy-ld__link" href={HELP_FILL_IN_HREF} data-ld="help">{COPY.helpFillIn}</a>}
         {ready && !open && <button ref={btn} type="button" className="hfy-ld__btn" onClick={() => { setNotes([]); setOpen(true); }} data-ld="open">{empty && !pending ? COPY.add : COPY.edit}</button>}
       </LifeDatesLine>
-      {ready && open && <LifeDatesEditor personId={personId} handle={life.handle} current={current} onClose={close} onSaved={saved} />}
+      {ready && open && <LifeDatesEditor personId={personId} handle={life.handle} current={current} onClose={close} onSaved={saved} marks={showMarks ? <LifeMarks personId={personId} ls={ls} /> : null} />}
       {notes.length > 0 && <div className="hfy-ld__notes" role="status" data-ld="notes">{notes.map((n) => <p key={n} className="hfy-ld__note">{n}</p>)}</div>}
     </section>
   );

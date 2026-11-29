@@ -3,7 +3,7 @@
 import { createLocalEngine } from "@io-kit/search";
 import { cleanText } from "../../../shared/validate.mjs"; // repo-root shared/ (pure ESM, also staged into the api and auth zips)
 import { personPath } from "./person-name.js";
-import { isStatusUnknown } from "./life-state-copy.js";
+import { isMarkedDeceased, isStatusUnknown } from "./life-state-copy.js";
 import { loadLifeState } from "./life-state-client.js";
 
 const MANIFEST_URL = "/person/index.json";
@@ -50,9 +50,15 @@ function splitName(displayName) {
 }
 
 /** True when the published row says living and the shared rule says "status unknown" (the birth year from the row's own field, else its summary). */
+function whoOf(p) {
+  return { id: String(p.grampsId), living: p.isLiving === true, birthYear: typeof p.birthYear === "number" ? p.birthYear : birthYearOf(p.lifespanSummary) };
+}
 function markUnknown(ls, p) {
-  if (!p || !p.grampsId) return false;
-  return isStatusUnknown(ls, { id: String(p.grampsId), living: p.isLiving === true, birthYear: typeof p.birthYear === "number" ? p.birthYear : birthYearOf(p.lifespanSummary) });
+  return Boolean(p && p.grampsId) && isStatusUnknown(ls, whoOf(p));
+}
+/** HFY-TSK-445: the confirmed-deceased mark on a person with no recorded death. */
+function markDeceased(ls, p) {
+  return Boolean(p && p.grampsId) && isMarkedDeceased(ls, whoOf(p));
 }
 
 export function mapPerson(raw) {
@@ -64,6 +70,7 @@ export function mapPerson(raw) {
   // anywhere else: the death year below still follows it exactly as before.
   const unknown = raw.lifeUnknown === true;
   const living = Boolean(raw.isLiving);
+  const deceasedMark = raw.lifeDeceased === true; // HFY-TSK-445: confirmed deceased, year unknown (the published isLiving is not touched)
   return {
     id: raw.grampsId,
     type: "person",
@@ -73,8 +80,9 @@ export function mapPerson(raw) {
       surname, given,
       birth_year: birthYearOf(raw.lifespanSummary),
       death_year: !living && years.length > 1 ? years[years.length - 1] : null,
-      living: living && !unknown,
+      living: living && !unknown && !deceasedMark,
       life_unknown: unknown,
+      life_deceased: deceasedMark,
       has_photo: Boolean(raw.primaryPhoto),
       has_birth_year: typeof raw.birthYear === "number" || birthYearOf(raw.lifespanSummary) !== null,
       lifespan: raw.lifespanSummary || "",
@@ -111,7 +119,7 @@ export const peopleSource = {
     const people = Array.isArray(manifest && manifest.people) ? manifest.people : Array.isArray(manifest) ? manifest : [];
     const text = new Map((Array.isArray(index && index.documents) ? index.documents : []).map((d) => [d.grampsId || d.id, d.searchText || ""]));
     const ls = await loadLifeState().catch(() => null); // {enabled: false} with lifeStateV1 off: no request, nothing marked
-    yield { rows: people.map((p) => ({ ...p, searchText: text.get(p.grampsId) || "", ...(markUnknown(ls, p) ? { lifeUnknown: true } : {}) })) };
+    yield { rows: people.map((p) => ({ ...p, searchText: text.get(p.grampsId) || "", ...(markUnknown(ls, p) ? { lifeUnknown: true } : markDeceased(ls, p) ? { lifeDeceased: true } : {}) })) };
   },
   // Local-only: the corpus is a static snapshot, nothing to heal.
   async since(cursors) { return { upserts: [], deletes: [], cursors: cursors || {} }; },
