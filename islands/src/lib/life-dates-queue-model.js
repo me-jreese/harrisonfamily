@@ -35,12 +35,14 @@ export const COPY = Object.freeze({
   pendingNote: "pending review"
 });
 
-/** HFY-TSK-445, 447: how a card talks about a person with no death on file. "plain" is a birth card; "neutral" names no death (the person has no confirmed death,
- *  whatever the flag or the age); "deceased" is the person an admin marked confirmed deceased, who may be asked the year. */
+/** HFY-TSK-445: how a card talks about a person with no death on file. "plain" is today's wording (lifeStateV1 off, or a birth card); "neutral" names no death
+ *  (the person has no confirmed death); "deceased" is the person an admin marked confirmed deceased, who may be asked the year.
+ *  HFY-TSK-447 note: with the flag off the queue (itself behind lifeDatesV1) still asks "what year did <name> die?"; that is the one conflict with ruling P5-R11 left for io. */
 export function cardMode(ls, row) {
   if (row.kind !== "death") return "plain";
   const v = lifeView(ls, { id: row.id, living: true, birthYear: row.bornYear });
-  return v && v.state === "deceased" ? "deceased" : "neutral";
+  if (!v) return "plain";
+  return v.state === "deceased" ? "deceased" : "neutral";
 }
 export const ask = (row, mode = "plain") => (row.kind === "birth" ? `what year was ${row.name} born?` : mode === "neutral" ? `add what you know about ${row.name}` : `what year did ${row.name} die?`);
 export const knownLine = (row) => (row.kind === "death" ? `born ${row.bornYear}` : "birth year not recorded");

@@ -34,9 +34,9 @@ test("a person in two unions: each union converges at its own first child; the s
   // a union with no dated child does not converge; its partner is still there
   await expect(life(page).locator("[data-life-node='F8012']")).toHaveCount(0);
   await expect(life(page).getByRole("button", { name: /^Linnet Hollin, 1925 to 1930$/ })).toBeVisible();
-  // a one-event person is a dot; a living person runs to today; an approximate person fades; nobody known is a row with no mark
+  // a one-event person is a dot; a person with a confirmed-living mark runs to today (none here: a dot); an approximate person fades; nobody known is a row with no mark
   await expect(life(page).locator("[data-lifeline='I8030'] [data-life-mark='dot']")).toHaveCount(1);
-  await expect(life(page).locator("[data-lifeline='I8031'] [data-life-ongoing='true']")).toHaveCount(1);
+  await expect(life(page).locator("[data-lifeline='I8031'] [data-life-ongoing='true']")).toHaveCount(0); // HFY-TSK-447: a published-living person with no confirmed-living mark gets no open line to today
   await expect(life(page).locator("[data-lifeline='I8020'] [data-life-fuzzy='true']")).toHaveCount(1);
   await expect(life(page).locator("[data-lifeline='I8033'] [data-life-mark]")).toHaveCount(0);
   await expect(life(page).getByRole("button", { name: "Nell Quillon, years unknown" })).toBeVisible();

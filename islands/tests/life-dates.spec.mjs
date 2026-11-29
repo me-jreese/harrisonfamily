@@ -79,7 +79,7 @@ for (const [name, viewport] of VIEWPORTS) {
 
     test("saving sends years only under an Idempotency-Key, then shows pending review", async ({ page }) => {
       const state = await open(page, { lifespan: {}, classes: NONE });
-      await expect(block(page).locator('[data-ld="line"]')).toHaveText("birth year not recorded · no death recorded");
+      await expect(block(page).locator('[data-ld="line"]')).toHaveText("birth year not recorded");
       await block(page).getByRole("button", { name: "add years" }).click();
       await page.getByLabel("year of birth", { exact: true }).fill("1890");
       await page.getByRole("switch", { name: "about, for year of birth" }).check();
@@ -121,7 +121,7 @@ for (const [name, viewport] of VIEWPORTS) {
 
     test("'died, year unknown' disables the year and sends unknown", async ({ page }) => {
       const state = await open(page, { lifespan: { birth: { year: 1900 } }, classes: { ...NONE, birth: { class: "year", year: 1900 } } });
-      await expect(block(page).locator('[data-ld="line"]')).toHaveText("born 1900 · date of death unknown");
+      await expect(block(page).locator('[data-ld="line"]')).toHaveText("born 1900");
       await block(page).getByRole("button", { name: "edit years" }).click();
       await page.getByLabel("died, year unknown").check();
       await expect(page.getByLabel("year of death", { exact: true })).toBeDisabled();

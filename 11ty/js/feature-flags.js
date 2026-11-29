@@ -68,7 +68,7 @@
         "css": "db0a7c87"
       },
       "life-dates-queue": {
-        "js": "e1f863b9",
+        "js": "a678949f",
         "css": "ea3388ce"
       },
       "links-editor": {

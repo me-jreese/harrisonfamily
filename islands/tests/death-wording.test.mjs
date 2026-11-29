@@ -140,7 +140,7 @@ test("table: life dates queue card wording by person state", () => {
   assert.doesNotMatch(ask(row, "neutral"), DEATH_WORDS);
   assert.equal(cardMode(state({ deceased: [{ person: "I4", at: "2022-02-02" }] }), row), "deceased");
   assert.equal(ask(row, "deceased"), "what year did Sam Example die?");
-  assert.equal(cardMode({ enabled: false }, row), "neutral", "flag off: still no death word");
+  assert.equal(cardMode({ enabled: false }, row), "plain", "flag off: the queue keeps its wording (open conflict with P5-R11, reported)");
   assert.equal(cardMode(state(), { ...row, kind: "birth" }), "plain");
   assert.equal(ask({ ...row, kind: "birth" }, "plain"), "what year was Sam Example born?");
 });

@@ -96,7 +96,7 @@ test("hero, section order, voice: lifespan line, lowercase headings, no IDs and 
   expect(text).not.toMatch(/\bGender\b|\bDeceased\b|\bLiving\b/);
   await expect(page.locator(".timeline-row").nth(1)).toContainText("date unknown");
   await expect(page.locator(".timeline-row").nth(1)).toContainText("event");
-  await expect(page.locator("#person-family-data")).toContainText("living");
+  await expect(page.locator("#person-family-data")).not.toContainText("living"); // HFY-TSK-447: no mark, no word
   for (const link of await page.locator("#person-family-data a").all()) expect((await link.boundingBox()).height).toBeGreaterThanOrEqual(44);
 });
 

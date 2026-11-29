@@ -10,7 +10,7 @@ const draft = (b = "", d = "", o = {}) => ({ birth: { year: b, about: o.bAbout =
 test("the line reads in plain language", () => {
   assert.equal(lineText({ birth: { year: 1890, about: true }, death: { year: 1962 } }), "born about 1890 · died 1962");
   assert.equal(lineText({ birth: { year: 1925 }, death: null }), "born 1925");
-  assert.equal(lineText(EMPTY), "birth year not recorded · no death recorded");
+  assert.equal(lineText(EMPTY), "birth year not recorded");
   assert.equal(lineText({ birth: { year: 1900 }, death: { year: null, unknown: true } }), "born 1900 · died, year unknown");
 });
 

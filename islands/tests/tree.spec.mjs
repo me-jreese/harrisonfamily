@@ -338,7 +338,7 @@ test("cards at 375px: the focus card, the parents strip, a tab per union, the ch
   await openCards(page);
   const s = await snapshot(page);
   expect(s.focus).toMatchObject({ id: "I8001", name: "Robin Quill", role: null, years: "1952 to 2020", place: "born in Riverton, Marlow County, Examplestate", face: "/media/faces/I8001-1a2b3c4d.webp", badges: [] });
-  expect(s.parents.map((p) => [p.name, p.role, p.years, p.badges])).toEqual([["Sam Quill", "father", "1925 to 1990", []], ["Tess Marlow", "mother", "about 1928 to unknown", ["adopted"]]]);
+  expect(s.parents.map((p) => [p.name, p.role, p.years, p.badges])).toEqual([["Sam Quill", "father", "1925 to 1990", []], ["Tess Marlow", "mother", "born about 1928", ["adopted"]]]);
   expect(s.tabs).toEqual(["with Uma Vale", "with Vic Rowe", "partner not recorded", "partner not recorded"]);
   expect(s.selected).toBe("with Uma Vale");
   expect(s.partner).toMatchObject({ name: "Uma Vale", role: "wife", years: "years unknown" });
@@ -358,7 +358,7 @@ test("cards: a tab per union switches the partner and the children; adopted, ste
   await expect(tabs.nth(1)).toHaveAttribute("aria-selected", "true");
   await expect(tabs.nth(1)).toBeFocused();
   let s = await snapshot(page);
-  expect(s.partner).toMatchObject({ name: "Vic Rowe", role: "partner", years: "about 1951 to unknown" });
+  expect(s.partner).toMatchObject({ name: "Vic Rowe", role: "partner", years: "born about 1951" });
   expect(s.children.map((c) => [c.name, c.badges])).toEqual([["Cy Rowe", ["step"]]]);
   await tabs.nth(2).click();
   s = await snapshot(page);
