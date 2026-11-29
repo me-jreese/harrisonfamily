@@ -56,10 +56,10 @@ export function fakeS3(initial = {}) {
   const store = new Map(Object.entries(initial)); // "bucket/key" -> text
   return { store, async getText(b, k) { const v = store.get(`${b}/${k}`); if (v === undefined) { const { IntakeError } = await import("../errors.mjs"); throw new IntakeError("s3_not_found"); } return v; }, async putText(b, k, body) { store.set(`${b}/${k}`, body); } };
 }
-export const ENV = { INTAKE_BUCKET: "intake-test", SITE_BUCKET: "site-test" };
+export const ENV = { INTAKE_BUCKET: "intake-test", SITE_BUCKET: "site-test", CONFIG_BUCKET: "config-test" };
 export const seeded = () => fakeS3({
   "intake-test/in/form.csv": formCsv(), "intake-test/in/facts.tsv": FACTS_TSV,
-  "site-test/person/index.json": indexJson(), "site-test/person/graph.json": graphJson(), "site-test/config/userGrampsID.json": allowJson(),
+  "site-test/person/index.json": indexJson(), "site-test/person/graph.json": graphJson(), "config-test/config/userGrampsID.json": allowJson(),
 });
 
 /** Every fixture string that must never reach a log or a response. */

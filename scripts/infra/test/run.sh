@@ -627,6 +627,13 @@ contains "log retention is 7 days" "$INTAKE_TXT" "RetentionInDays: 7"
 contains "nodejs22.x, 1024 MB, 120 s" "$INTAKE_TXT" "MemorySize: 1024"
 contains "timeout" "$INTAKE_TXT" "Timeout: 120"
 contains "site data is read-only under person/*" "$INTAKE_TXT" 's3:::${SiteBucket}/person/*'
+eq "the site bucket grant is person/* only" "$(grep -c 'SiteBucket}/' "$INTAKE_TPL")" "1"
+contains "the allowlist grant is the one object in the config bucket" "$INTAKE_TXT" 's3:::${ConfigBucket}/config/userGrampsID.json"'
+eq "the config bucket grant names no wildcard" "$(grep -c 'ConfigBucket}/config/\*' "$INTAKE_TPL")" "0"
+contains "ConfigBucket defaults to the app stack's value" "$INTAKE_TXT" "ConfigBucket: { Type: String, Default: harrisonfamily"
+contains "the function reads CONFIG_BUCKET" "$INTAKE_TXT" "CONFIG_BUCKET: !Ref ConfigBucket"
+contains "ListBucket on the intake bucket, so a missing key is not-found" "$INTAKE_TXT" 'Action: "s3:ListBucket"'
+eq "ListBucket is granted once, on the intake bucket" "$(grep -c 's3:ListBucket' "$INTAKE_TPL")" "1"
 eq "no write action on the site bucket" "$(grep -c 'PutObject' "$INTAKE_TPL")" "1"
 eq "the template never names the app stack or a distribution" "$(grep -ciE 'cloudfront|hfy-app|DistributionId' "$INTAKE_TPL")" "0"
 eq "no 12-digit account id in the template" "$(grep -cE '(^|[^0-9])[0-9]{12}([^0-9]|$)' "$INTAKE_TPL")" "0"

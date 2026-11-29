@@ -2,14 +2,15 @@ AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   harrisonfamily reunion intake matcher (HFY-TSK-448, HFY-PLN-005): a private scratch bucket and the Lambda hfy-intake, which reads the reunion form export
   and the recovered-facts files on AWS and answers with counts, ids and category labels only. A NEW stack: it never touches the app stack, the site bucket's
-  policy or the distribution. The function has read-only access to person/* and config/* of the site bucket and read-write access to its own bucket.
+  policy or the distribution. The function has read-only access to person/* of the site bucket and to the one allowlist object of the config bucket, and read-write access to its own bucket.
   Procedure: docs/how-to/match-the-reunion-form-without-reading-it.md.
 
 # Code updates: scripts/intake/package.sh prints CodeKey, lambda/hfy-intake-<first 12 hex of the zip's SHA-256>.zip. New code is a new key; never re-upload to a key
 # a deployed change set already used (CloudFormation does not redeploy an unchanged S3Key).
 Parameters:
   FunctionName: { Type: String, Default: hfy-intake }
-  SiteBucket: { Type: String, Description: "The site bucket that holds the rendered family data (person/* and config/userGrampsID.json). Read-only for the function" }
+  SiteBucket: { Type: String, Description: "The site bucket that holds the rendered family data (person/index.json and person/graph.json). Read-only for the function, person/* only" }
+  ConfigBucket: { Type: String, Default: harrisonfamily, Description: "Bucket with config/userGrampsID.json, the app stack's ConfigBucket parameter. The function reads that one object" }
   CodeBucket: { Type: String, Description: "S3 bucket holding the zip at CodeKey" }
   CodeKey:
     Type: String
@@ -70,10 +71,19 @@ Resources:
                 Effect: Allow
                 Action: ["s3:GetObject", "s3:PutObject"]
                 Resource: !Sub "${IntakeBucket.Arn}/*"
+              # ListBucket on the intake bucket only: without it S3 answers a missing key with AccessDenied, and the function could not tell not-found from denied.
+              - Sid: IntakeBucketList
+                Effect: Allow
+                Action: "s3:ListBucket"
+                Resource: !GetAtt IntakeBucket.Arn
               - Sid: SiteDataReadOnly
                 Effect: Allow
                 Action: "s3:GetObject"
-                Resource: [!Sub "arn:${AWS::Partition}:s3:::${SiteBucket}/person/*", !Sub "arn:${AWS::Partition}:s3:::${SiteBucket}/config/*"]
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${SiteBucket}/person/*"
+              - Sid: AllowlistReadOnly
+                Effect: Allow
+                Action: "s3:GetObject"
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${ConfigBucket}/config/userGrampsID.json"
               - Sid: Logs
                 Effect: Allow
                 Action: ["logs:CreateLogStream", "logs:PutLogEvents"]
@@ -96,6 +106,7 @@ Resources:
         Variables:
           INTAKE_BUCKET: !Ref IntakeBucket
           SITE_BUCKET: !Ref SiteBucket
+          CONFIG_BUCKET: !Ref ConfigBucket
 
 Outputs:
   IntakeBucketName: { Description: "Bucket for the form export (in/) and the review files (out/)", Value: !Ref IntakeBucket }
