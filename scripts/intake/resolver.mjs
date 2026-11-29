@@ -3,6 +3,7 @@
 // 3 = + evidence scoring (death year, sex), 4 = + context propagation (relatives of already matched people). The response carries numbers only.
 import { parseName, resolveParse, FEATURES } from "./namelayer.mjs";
 import { legacyMatch } from "./match.mjs";
+import { dateSig } from "./dates.mjs";
 
 const CLASSES = ["exact", "probable", "ambiguous", "none"];
 export const LAYERS = ["normalizeParse", "candidates", "scoring", "context"];
@@ -35,12 +36,16 @@ export function makeResolver(tree, { compareLegacy = false } = {}) {
       return { kind: parsed.kind, cls: "none", candidates: [], why: "", key: rk, nonName: true };
     }
     const parse = parsed.parse;
-    const key = JSON.stringify([parse, o.birthYear ?? null, o.deathYear ?? null, o.hintSurnames || [], o.ctx?.key || ""]);
+    if (o.quiet) { // a what-if run (date evidence off): no cache, no telemetry
+      const q = resolveParse(tree, parse, { birthYear: o.birthYear ?? null, deathYear: o.deathYear ?? null, hintSurnames: o.hintSurnames || [], rel: o.ctx?.rel || [], relOf: null, dateEv: o.dateEv || null, level: 4 });
+      return { kind: "ok", cls: q.cls, candidates: q.candidates, why: "", key: "quiet" };
+    }
+    const key = JSON.stringify([parse, o.birthYear ?? null, o.deathYear ?? null, o.hintSurnames || [], o.ctx?.key || "", o.dateEv ? [o.dateEv.event, dateSig(o.dateEv.date)] : null]);
     const hit = cache.get(key);
     if (hit) return hit;
     let relOf = null;
     if (parse.relation?.of) { const r = resolve(parse.relation.of, {}); if (r.cls === "exact" || r.cls === "probable") relOf = r.candidates[0].p; }
-    const base = { birthYear: o.birthYear ?? null, deathYear: o.deathYear ?? null, hintSurnames: o.hintSurnames || [], rel: o.ctx?.rel || [], relOf };
+    const base = { birthYear: o.birthYear ?? null, deathYear: o.deathYear ?? null, hintSurnames: o.hintSurnames || [], rel: o.ctx?.rel || [], relOf, dateEv: o.dateEv || null };
     const at = (level) => resolveParse(tree, parse, { ...base, level });
     const lv = [1, 2, 3, 4].map(at);
     const fin = lv[3];

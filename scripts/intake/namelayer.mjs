@@ -1,6 +1,7 @@
 // Name-pattern layer (HFY-TSK-450): normalise (A), parse (B), candidate generation (C), evidence scoring (D). Pure functions over strings.
 // Outputs are structures, labels and numbers; nothing here logs. Features are LABELS only (`why`), never values.
 import { tokenEq } from "./names.mjs";
+import { dateEvidence } from "./dates.mjs";
 
 const HONORIFICS = new Set(["rev", "reverend", "dr", "mr", "mrs", "ms", "miss", "sir", "hon", "capt", "col", "sgt", "lt", "pvt", "fr", "prof", "mx"]);
 const SUFFIXES = new Set(["jr", "sr", "ii", "iii", "iv"]);
@@ -164,7 +165,8 @@ export function givenKind(alt, nicks, p, level) {
 }
 
 const yearRel = (a, b) => (a == null || b == null ? null : a === b ? "equal" : Math.abs(a - b) <= 1 ? "near" : "conflict");
-export const WEIGHT = { "surname:exact": 3, "surname:alias": 3, "surname:inherited": 2.5, "surname:phonetic": 2, "given:exact": 3, "given:nickname": 2, "given:initial": 1.5, "given:fuzzy": 1.5, "birth:equal": 3, "birth:near": 1, "birth:conflict": -3, "death:equal": 2, "relation:spouse": 3, "relation:child": 3, "relation:parent": 3, "relation:sibling": 3, sex: 0.5 };
+export const WEIGHT = { "surname:exact": 3, "surname:alias": 3, "surname:inherited": 2.5, "surname:phonetic": 2, "given:exact": 3, "given:nickname": 2, "given:initial": 1.5, "given:fuzzy": 1.5, "birth:equal": 3, "birth:near": 1, "birth:conflict": -3, "death:equal": 2, "relation:spouse": 3, "relation:child": 3, "relation:parent": 3, "relation:sibling": 3, sex: 0.5,
+  "date:year-equal": 3, "date:day-equal": 0.5, "date:near": 1, "date:derived": 1, "date:range": 0.5, "date:alive": 1, "date:conflict": -3, "date:weak-conflict": -1, "date:none": 0 };
 export const FEATURES = Object.keys(WEIGHT);
 
 export function relationOf(p, q, kind) {
@@ -206,20 +208,24 @@ export function scoreCandidate(p, parse, opts) {
   const extra = [...parse.first.slice(1).map((a) => a[0]), ...parse.flex.map((a) => a[0])].filter((t) => !surnameKind(t, p, 1));
   const gAll = [gAlt[0], ...extra].filter(Boolean);
   const givenFull = !(gAll.length >= 2 && p.gTokens.length >= 2) || (gAll.length <= p.gTokens.length ? gAll : p.gTokens).every((t) => (gAll.length <= p.gTokens.length ? p.gTokens : gAll).some((u) => tokenEq(t, u)));
+  // date evidence (HFY-TSK-451): a labelled comparison of the row's parsed date with the tree person's years; a conflict only lowers the score
+  const dl = opts.dateEv ? dateEvidence(p, opts.dateEv) : [];
+  const dateEq = dl.includes("date:year-equal"), dateNear = dl.includes("date:near");
   if (sk) why.push(`surname:${sk}`);
   why.push(`given:${gk}`);
   if (br) why.push(`birth:${br}`);
   if (dr) why.push("death:equal");
   if (rel) why.push(`relation:${rel}`);
+  why.push(...dl);
   if (sexOk) why.push("sex");
   const extraHits = gAll.slice(1).filter((t) => p.gTokens.some((u) => tokenEq(t, u))).length;
   const score = why.reduce((a, w) => a + (WEIGHT[w] ?? 0), 0) + Math.min(extraHits, 2);
   let cls;
-  const yearOk = br === "equal" || dr === "equal";
+  const yearOk = br === "equal" || dr === "equal" || dateEq;
   if (br === "conflict") cls = strong || rel ? "weak" : null;
   else if (strong && (yearOk || rel) && givenFull) cls = "exact";
   else if (strong) cls = "probable";
-  else if (gk && (sk || rel) && (yearOk || br === "near" || rel)) cls = "probable";
+  else if (gk && (sk || rel) && (yearOk || br === "near" || dateNear || rel)) cls = "probable";
   else cls = null;
   if (!cls) return null;
   return { p, score, why, cls };

@@ -7,10 +7,11 @@ import { toCsv } from "./csv.mjs";
 import { FIELD_NAMES, mapRow, headerLooksRight } from "./columns.mjs";
 import { buildTree, parseAllowlist } from "./tree.mjs";
 import { diffRespondent } from "./match.mjs";
-import { parseFacts, classifyFact, FACT_STATUSES, hasDay } from "./facts.mjs";
+import { parseFacts, classifyFact, FACT_STATUSES } from "./facts.mjs";
+import { dateSig, hasYearEvidence, SHAPES } from "./dates.mjs";
 import { makeResolver } from "./resolver.mjs";
 import { ID_RE } from "./namelayer.mjs";
-import { norm } from "./names.mjs";
+import { norm, yearOf } from "./names.mjs";
 import { IntakeError, codeOf } from "./errors.mjs";
 import { createS3 } from "./s3.mjs";
 
@@ -18,7 +19,8 @@ const KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._/=-]{0,200}$/;
 const EMAIL_RE = /^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/;
 const OUT = "out/";
 
-const yearOfText = (t) => /(1[0-9]{3}|20[0-9]{2})/.exec(String(t ?? ""))?.[1] ?? "";
+const dateCell = (d) => (d ? `${d.year ?? (d.alts ? d.alts.join("|") : "")}/${d.month ?? ""}/${d.day ?? ""}/${d.precision}` : "");
+const yrs = (p) => `${p.birthYear ?? "-"}/${p.deathYear ?? "-"}`;
 const key = (k) => { if (typeof k !== "string" || !KEY_RE.test(k) || k.includes("..") || k.includes("//")) throw new IntakeError("bad_key"); return k; };
 const bucketOf = (env, name) => { const b = env[name]; if (!b) throw new IntakeError(`${name.toLowerCase()}_unset`); return b; };
 
@@ -56,6 +58,7 @@ async function runMatch({ s3, env, event }) {
 
   const match = [["row", "grampsId", "confidence", "candidates"]];
   const review = [["row", "source", "kind", "form_value", "tree_value", "candidate_id", "confidence", "status", "why", "covers"]];
+  const ambiguous = [["row", "source_group", "string", "event", "parsed_date", "candidate_ids", "candidate_names", "candidate_years", "candidate_evidence", "covers"]];
   const invitees = [["email", "grampsId", "display_name", "on_allowlist", "living"]];
   const gap = [["source", "relation", "as_written", "related_id", "reason"]];
   const additions = {};
@@ -66,20 +69,40 @@ async function runMatch({ s3, env, event }) {
   let rv = 0;
   const addReview = (source, kind, fv, tv, cand, conf, why = "", covers = 1) => review.push([++rv, source, kind, fv, tv, cand, conf, "", why, covers]);
   const R = makeResolver(tree, { compareLegacy: event.compareLegacy === true });
+  // resolutions from io: rowKey (source group | normalized string | event) -> a Gramps id or "none" (a new person). Counts only in the response.
+  const RES = new Map(), usedRes = new Set();
+  let resolutionsUnknownId = 0, resolutionsRows = 0;
+  if (event.resolutionsKey !== undefined && event.resolutionsKey !== null) {
+    const rr = parseCsv(await s3.getText(intake, key(event.resolutionsKey)));
+    const hd = (rr[0] || []).map((h) => norm(h).replace(/ /g, "")), ik = hd.indexOf("rowkey"), ig = hd.indexOf("grampsid");
+    if (ik < 0 || ig < 0) throw new IntakeError("resolutions_header_mismatch");
+    for (const r of rr.slice(1)) {
+      const k = (r[ik] ?? "").trim().toLowerCase(), g = (r[ig] ?? "").trim();
+      if (!k) continue;
+      if (g.toLowerCase() === "none") RES.set(k, { none: true });
+      else if (ID_RE.test(g) && tree.people.has(g.toUpperCase())) RES.set(k, { id: g.toUpperCase() });
+      else resolutionsUnknownId++;
+    }
+  }
+  const addAmbiguous = (group, str, ev, dcell, cands, covers = 1) => ambiguous.push([ambiguous.length, group, str, ev, dcell, cands.map((c) => c.p.id).join(";"), cands.map((c) => c.p.display).join(";"), cands.map((c) => yrs(c.p)).join(";"), cands.map((c) => c.why.join("+")).join(";"), covers]);
 
   for (const { n, rec } of rows) {
     const by = Number(/\d{4}/.exec(rec.birthYear)?.[0]) || null;
     const direct = [rec.given, rec.maiden].map((x) => x.trim()).find((x) => ID_RE.test(x));
-    const r = R.resolve(direct || `${rec.given} ${rec.maiden}`.trim(), { birthYear: by, legacy: { given: rec.given, surnames: [rec.maiden], birthYear: by } });
+    const written = `${rec.given} ${rec.maiden}`.trim();
+    const rk = `form|${norm(written)}|respondent`, ov = RES.get(rk);
+    let r;
+    if (ov) { usedRes.add(rk); resolutionsRows++; const op = ov.id ? tree.people.get(ov.id) : null; r = { cls: op ? "exact" : "none", candidates: op ? [{ p: op, why: ["resolution"], score: 99, cls: "exact" }] : [], why: "resolution" }; }
+    else r = R.resolve(direct || written, { birthYear: by, legacy: { given: rec.given, surnames: [rec.maiden], birthYear: by } });
     const mm = { confidence: r.cls, candidates: r.candidates.map((c) => c.p) };
     m[mm.confidence]++;
     const ids = mm.candidates.map((c) => c.id);
     match.push([n, mm.confidence === "exact" || mm.confidence === "probable" ? ids[0] : "", mm.confidence, mm.confidence === "ambiguous" ? ids.join(";") : ""]);
     const matched = mm.confidence === "exact" || mm.confidence === "probable";
     const p = matched ? mm.candidates[0] : null;
-    if (mm.confidence === "probable" || mm.confidence === "ambiguous") {
-      for (const c of mm.candidates) addReview(`form:${n}`, "match", `${rec.given} ${rec.maiden}`.trim(), c.display, c.id, mm.confidence, r.candidates.find((x) => x.p === c)?.why.join("+") || "");
-    }
+    if (mm.confidence === "probable") {
+      for (const c of mm.candidates) addReview(`form:${n}`, "match", written, c.display, c.id, mm.confidence, r.candidates.find((x) => x.p === c)?.why.join("+") || "");
+    } else if (mm.confidence === "ambiguous") addAmbiguous("form", written, "respondent", by != null ? `${by}///year` : "", r.candidates);
     if (mm.confidence === "none" || mm.confidence === "ambiguous") gap.push([`form:${n}`, "respondent", `${rec.given} ${rec.maiden}`.trim(), "", mm.confidence]);
     if (p) {
       for (const it of diffRespondent(rec, p, tree)) {
@@ -104,43 +127,66 @@ async function runMatch({ s3, env, event }) {
 
   const facts = Object.fromEntries(FACT_STATUSES.map((s) => [s, 0]));
   const frows = [];
-  for (const fk of factsKeys) parseFacts(await s3.getText(intake, fk)).forEach((f, i) => frows.push({ f, fk, i, group: f.source_ref ? `${fk}|${norm(f.source_ref)}` : "" }));
+  for (const fk of factsKeys) parseFacts(await s3.getText(intake, fk)).forEach((f, i) => {
+    const sg = `${fk.split("/").pop()}:${norm(f.source_ref)}`;
+    frows.push({ f, fk, i, sg, group: f.source_ref ? `${fk}|${norm(f.source_ref)}` : "", rowKey: `${sg}|${norm(f.person_as_written)}|${norm(f.event)}`.toLowerCase() });
+  });
+  const override = (x) => { const o = RES.get(x.rowKey); if (o) { usedRes.add(x.rowKey); resolutionsRows++; } return o ? { override: o } : {}; };
   // pass 1 without context; the people matched exactly in a source group then seed relation context for the group's other rows (layer E)
-  const results = frows.map((x) => classifyFact(tree, x.f, R.resolve));
+  const results = frows.map((x) => classifyFact(tree, x.f, R.resolve, null, true, override(x)));
+  const ctxOf = new Array(frows.length).fill(null);
   const seeds = new Map();
   frows.forEach((x, j) => { if (x.group && results[j].cls === "exact") { if (!seeds.has(x.group)) seeds.set(x.group, new Map()); seeds.get(x.group).set(results[j].candidates[0].id, results[j].candidates[0]); } });
   let ctxRows = 0;
   frows.forEach((x, j) => {
     const sg = seeds.get(x.group);
-    if (!sg || results[j].cls === "exact") return;
+    if (!sg || results[j].cls === "exact" || results[j].cls === "resolved") return;
     const mine = new Set(results[j].candidates.map((p) => p.id));
     const rel = [...sg.values()].filter((p) => !mine.has(p.id)).map((person) => ({ person, kind: "any" }));
     if (!rel.length) return;
     ctxRows++;
-    results[j] = classifyFact(tree, x.f, R.resolve, { rel, key: rel.map((r) => r.person.id).sort().join(";") });
+    ctxOf[j] = { rel, key: rel.map((r) => r.person.id).sort().join(";") };
+    results[j] = classifyFact(tree, x.f, R.resolve, ctxOf[j]);
   });
-  // two source rows that give different days of the same death year are a conflict between sources, not an addition
+  // two source rows that give different days of the same death year are a conflict between sources, not an addition (days compared as parsed dates)
   const byDeath = new Map();
   frows.forEach((x, j) => {
-    const c = results[j];
-    if (!/death|died|burial|buried/.test(norm(x.f.event)) || c.candidates.length !== 1 || !["same", "adds-death-date"].includes(c.status) || !hasDay(x.f.date_text)) return;
-    const k = `${c.candidates[0].id}|${yearOfText(x.f.date_text)}`;
+    const c = results[j], d = c.date;
+    if (c.ev !== "death" || c.candidates.length !== 1 || !["same", "adds-death-date"].includes(c.status) || d.precision !== "day" || d.year == null || d.derived) return;
+    const k = `${c.candidates[0].id}|${d.year}`;
     if (!byDeath.has(k)) byDeath.set(k, []);
     byDeath.get(k).push(j);
   });
   let conflictSource = 0;
-  for (const js of byDeath.values()) if (new Set(js.map((j) => norm(frows[j].f.date_text))).size > 1) for (const j of js) { results[j].status = "conflict-source"; conflictSource++; }
+  for (const js of byDeath.values()) if (new Set(js.map((j) => `${results[j].date.month}-${results[j].date.day}`)).size > 1) for (const j of js) { results[j].status = "conflict-source"; conflictSource++; }
+  // date telemetry: shape labels and counts only
+  const shapes = Object.fromEntries(SHAPES.map((l) => [l, { strings: 0, rowsGainedYear: 0, ambiguousResolved: 0 }]));
+  const seenDate = new Set();
+  let gained = 0, resolvedByDate = 0;
   const seenReview = new Map();
   frows.forEach((x, j) => {
-    const c = results[j], f = x.f;
+    const c = results[j], f = x.f, d = c.date;
     facts[c.status]++;
+    const sh = shapes[d.shapeLabel];
+    const dk0 = String(f.date_text).trim().toLowerCase();
+    if (sh && !seenDate.has(dk0)) { seenDate.add(dk0); sh.strings++; }
+    if (sh && hasYearEvidence(d) && yearOf(f.date_text) == null) { sh.rowsGainedYear++; gained++; }
+    if (sh && hasYearEvidence(d) && c.cls !== "resolved" && c.status !== "ambiguous" && c.cands.length) {
+      const base = classifyFact(tree, f, R.resolve, ctxOf[j], false, { noDate: true });
+      if (base.status === "ambiguous") { sh.ambiguousResolved++; resolvedByDate++; }
+    }
     const src = `facts:${x.fk.split("/").pop()}:${x.i + 1}`;
-    if (c.status !== "same") {
-      const dk = `${x.group || src}|${c.key}|${c.status}`;
-      const at = x.group ? seenReview.get(dk) : undefined;
-      if (at !== undefined) { review[at][9]++; return; }
-      if (x.group) seenReview.set(dk, review.length);
-      addReview(src, `fact:${c.status}`, `${f.person_as_written} | ${f.event} | ${f.date_text}`.trim(), c.treeValue || c.candidates.map((p) => p.display).join("; "), c.candidates.map((p) => p.id).join(";"), c.status, c.why);
+    const dedupe = `${norm(f.person_as_written)}|${c.ev}|${dateSig(d)}|${c.status}|${c.candidates.map((p) => p.id).join(";")}`;
+    if (c.status === "ambiguous" || c.status !== "same") {
+      const at = seenReview.get(dedupe);
+      if (at !== undefined) { at.row[9]++; return; }
+      if (c.status === "ambiguous") {
+        addAmbiguous(x.sg, f.person_as_written, f.event, dateCell(d), c.cands);
+        seenReview.set(dedupe, { row: ambiguous[ambiguous.length - 1] });
+      } else {
+        addReview(src, `fact:${c.status}`, `${f.person_as_written} | ${f.event} | ${f.date_text}`.trim(), c.treeValue || c.candidates.map((p) => p.display).join("; "), c.candidates.map((p) => p.id).join(";"), c.status, c.why);
+        seenReview.set(dedupe, { row: review[review.length - 1] });
+      }
     }
     if (c.status === "new-person" || c.status === "no-match") gap.push([src, "fact", f.person_as_written, "", c.status]);
   });
@@ -149,11 +195,12 @@ async function runMatch({ s3, env, event }) {
   await Promise.all([
     s3.putText(intake, OUT + "match.csv", toCsv(match), "text/csv"),
     s3.putText(intake, OUT + "review.csv", toCsv(review), "text/csv"),
+    s3.putText(intake, OUT + "review-ambiguous.csv", toCsv(ambiguous), "text/csv"),
     s3.putText(intake, OUT + "invitees.csv", toCsv(invitees), "text/csv"),
     s3.putText(intake, OUT + "gap.csv", toCsv(gap), "text/csv"),
     s3.putText(intake, OUT + "allowlist-additions.json", JSON.stringify(additions, null, 2), "application/json"),
   ]);
-  return { rows: rows.length, treePeople: tree.size, allowlistMissing, matched: m, diff: d, emails: em, facts: { rows: factRows, byStatus: facts }, reviewRows: rv, gapRows: gap.length - 1, names: { ...R.telemetry(), contextRows: ctxRows, conflictSource } };
+  return { rows: rows.length, treePeople: tree.size, allowlistMissing, matched: m, diff: d, emails: em, facts: { rows: factRows, byStatus: facts }, reviewRows: rv, ambiguousRows: ambiguous.length - 1, ...(RES.size || event.resolutionsKey ? { resolutionsApplied: usedRes.size, resolutionsUnknownKey: RES.size - usedRes.size, resolutionsUnknownId, resolutionsRows } : {}), dates: { strings: seenDate.size, gainedYear: gained, ambiguousResolved: resolvedByDate, byShape: Object.fromEntries(Object.entries(shapes).filter(([, v]) => v.strings || v.rowsGainedYear || v.ambiguousResolved)) }, gapRows: gap.length - 1, names: { ...R.telemetry(), contextRows: ctxRows, conflictSource } };
 }
 
 async function runDecisions({ s3, env, event }) {

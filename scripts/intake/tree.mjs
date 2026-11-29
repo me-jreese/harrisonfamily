@@ -5,6 +5,7 @@ import { tokens, surnameKeys } from "./names.mjs";
 import { IntakeError } from "./errors.mjs";
 
 const num = (v) => (Number.isInteger(v) && v > 0 ? v : typeof v === "string" && /^\d{4}$/.test(v.trim()) ? Number(v) : null);
+const md = (v) => { const m = /^\d{4}-(\d{2})-(\d{2})/.exec(typeof v === "string" ? v.trim() : ""); return m ? { month: Number(m[1]), day: Number(m[2]) } : null; };
 const str = (v) => (typeof v === "string" ? v : "");
 
 function splitDisplay(d) {
@@ -30,7 +31,7 @@ export function buildTree(indexJson, graphJson) {
     const p = {
       id, given, surname, gTokens: tokens(given), sKeys: surnameKeys(surname), display: str(r.displayName) || str(g?.name) || `${given} ${surname}`.trim(),
       living: r.isLiving !== undefined ? r.isLiving !== false : g ? g.living !== false : true,
-      birthYear: num(r.birthYear) ?? num(g?.birthYear), deathYear: num(r.deathYear) ?? num(g?.deathYear), sex: g?.sex || "u",
+      birthYear: num(r.birthYear) ?? num(g?.birthYear), deathYear: num(r.deathYear) ?? num(g?.deathYear), sex: g?.sex || "u", birthDate: md(r.birthDate ?? g?.birthDate), deathDate: md(r.deathDate ?? g?.deathDate),
       parents: [], partners: [], children: [],
     };
     people.set(id, p);
